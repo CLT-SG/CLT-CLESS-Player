@@ -142,6 +142,14 @@ test('analytics event url keeps the hostserver app prefix and never omits /demo'
     }
 })
 
+test('widget views always use iframe and cache-bust the preview url', () => {
+    assert.strictEqual(widget.widgetSupportsWebview(), false)
+    assert.strictEqual(
+        widget.widgetViewUrl({ url: 'https://host/demo/widget/3/preview', version: '1' }),
+        'https://host/demo/widget/3/preview?v=1'
+    )
+})
+
 test('a malformed time is ignored instead of hiding the slot', () => {
     assert.strictEqual(widget.widgetMinutes('bad'), null)
     const schedule = widget.widgetScheduleOf({ scheduled: 'Y', starttime: 'bad', endtime: 'bad' })

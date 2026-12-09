@@ -95,12 +95,19 @@ function widgetPlayerId() {
 }
 
 function widgetSupportsWebview() {
-    try {
-        if (window.capacitorAPI || window.mobileAPI) return false
-        return typeof document !== 'undefined' && !!document.createElement('webview').constructor
-    } catch (e) {
-        return false
-    }
+    // Widgets are published HTML pages. Prefer <iframe> everywhere:
+    // the BrowserWindow already has webSecurity:false, iframes share the
+    // default cookie jar (Cloudflare clearance), and HTML-slot-style
+    // <webview> guests have been blank on protected hosts.
+    return false
+}
+
+function widgetViewUrl(item) {
+    var url = (item && item.url) || ''
+    if (!url) return ''
+    var version = (item && (item.version || item.contract)) || ''
+    if (!version) return url
+    return url + (url.indexOf('?') === -1 ? '?' : '&') + 'v=' + encodeURIComponent(version)
 }
 
 /**
@@ -291,19 +298,18 @@ WidgetSlotInstance.prototype.initialize = function () {
     container.css({ overflow: 'hidden', position: container.css('position') || 'absolute' })
 
     var first = this.items[0]
+    var firstUrl = widgetViewUrl(first)
     var viewHtml
-    // Match HTML slots: use the default Electron session (no custom partition)
-    // so Cloudflare / auth cookies from layout fetches are available. A separate
-    // persist:widgets partition previously loaded the challenge page instead of
-    // the widget, which looked like a blank slot.
+    // iframes share the player cookie jar and fill the slot CSS box reliably.
     if (this.useWebview) {
         viewHtml =
-            '<webview id="widget-' + this.slotid + '" class="widget-slot-view" ' +
-            'src="' + widgetEscape(first.url) + '"></webview>'
+            '<webview id="widget-' + this.slotid + '" class="widget-slot-view html-slot" ' +
+            'src="' + widgetEscape(firstUrl) + '"></webview>'
     } else {
         viewHtml =
             '<iframe id="widget-' + this.slotid + '" class="widget-slot-view" ' +
-            'src="' + widgetEscape(first.url) + '" ' +
+            'src="' + widgetEscape(firstUrl) + '" ' +
+            'width="100%" height="100%" ' +
             'frameborder="0" scrolling="no" allow="autoplay; fullscreen"></iframe>'
     }
     container.html(
@@ -462,10 +468,11 @@ function widgetShowItem(slotid, index) {
     var view = document.getElementById('widget-' + slotid)
     if (view) {
         try {
+            var nextUrl = widgetViewUrl(item)
             if (state.useWebview) {
-                view.setAttribute('src', item.url)
+                view.setAttribute('src', nextUrl)
             } else {
-                view.src = item.url
+                view.src = nextUrl
             }
         } catch (e) {
             state.phase = 'error'
@@ -756,6 +763,8 @@ if (typeof module !== 'undefined' && module && module.exports) {
         widgetAbsoluteUrl: widgetAbsoluteUrl,
         widgetHostOrigin: widgetHostOrigin,
         widgetEventUrl: widgetEventUrl,
+        widgetViewUrl: widgetViewUrl,
+        widgetSupportsWebview: widgetSupportsWebview,
         widgetDiagnostics: widgetDiagnostics,
         WidgetSlotInstance: WidgetSlotInstance,
         WIDGET_CONTRACT_VERSION: WIDGET_CONTRACT_VERSION
