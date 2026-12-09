@@ -52,11 +52,22 @@ and exposes `widgetFunc(slot, slotid)` for `layoutxml.js`.
   rebuilt, so no timer of a removed slot keeps firing.
 * `errorCode -3` (aborted) is ignored, because that is what a rotation swap produces.
 
+## Integration test plan
+
+1. Publish a layout from CLESS-Server that contains several widget slots (mixed types + two instances of the same type).
+2. Confirm `ds.xml` items include `path` / `data_path` and that the player rewrites them to `config.hostserver`.
+3. Boot Electron player: each slot shows the published widget page; `widgetAllDiagnostics()` reports `phase: ready`.
+4. Boot Capacitor/mobile build: the same layout uses iframes and still fills the slots.
+5. Rotate a multi-item slot and confirm only one view is active; no duplicate timers after `widgetStopAll()`.
+6. Force a bad URL / offline network: the slot shows the offline fallback and retries without blanking other slots.
+7. Switch to another layout in a loop and back: previous widget webviews/iframes are destroyed.
+
 ## Tests
 
 ```bash
 npm test
 ```
 
-`test/slot-widget.test.js` covers item parsing, schedules (weekday sets, daily windows,
-overnight windows, date ranges) and the offline fallback formatting.
+`test/slot-widget.test.js` covers item parsing, host rewriting, schedules (weekday sets,
+daily windows, overnight windows, date ranges, legacy `timestart`/`timeend`), contract
+fields, multi-instance configuration, and offline fallback formatting.
