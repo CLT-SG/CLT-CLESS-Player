@@ -318,13 +318,26 @@ body .window-controls-container .window-icon-bg .window-icon {
 
 .widget-slot {
     overflow: hidden;
+    position: relative;
+    width: 100%;
+    height: 100%;
 }
 
-.widget-slot-view {
+/* Match HTML-slot guests: webviews need an explicit box; avoid margin-top from .html-slot */
+.widget-slot-view,
+webview.widget-slot-view,
+iframe.widget-slot-view {
     display: inline-flex;
     width: 100%;
     height: 100%;
+    margin: 0;
     border: 0;
+    background: transparent;
+    vertical-align: top;
+}
+
+.widget-slot-view-transparent {
+    background: transparent !important;
 }
 
 .widget-slot-fallback {

@@ -34,6 +34,7 @@ function updatelayout(result2) {
         // CRITICAL FIX: Dispose all video players before removing DOM elements
         // This prevents audio from previous videos continuing to play
         disposeAllVideoPlayers();
+        if (typeof widgetStopAll === 'function') widgetStopAll()
         
         $('.main-slot').not(".mslot-table").remove()
         log.warn('Player info : Layout content updated')
@@ -95,6 +96,8 @@ function updatelayout(result2) {
 
 //generate xml file from cless server
 function getLayoutXML(result2) {
+    // the previous layout's widget slots are about to be removed from the dom
+    if (typeof widgetStopAll === 'function') widgetStopAll()
     //reset pagination table when playing loop
     if (isLoopLyt) {
         // Do NOT reset pagerow here - it's managed by individual table renders
@@ -275,7 +278,17 @@ function getLayoutXML(result2) {
             var slotleft = slot['attributes']['left'] || 0
             var slotwidth = slot['attributes']['width'] || 100
             var slotheight = slot['attributes']['height'] || 100
-            var slotlayer = index
+            // Prefer the layout editor "layer". Widgets are overlays and must
+            // sit above media/text/html even when layer defaults to 0.
+            var slotlayer = parseInt(slot['attributes']['layer'], 10)
+            if (isNaN(slotlayer)) slotlayer = index
+            if (slot['name'] === 'widget') {
+                slotlayer = (typeof widgetStackZIndex === 'function')
+                    ? widgetStackZIndex(slot['attributes']['layer'])
+                    : (10000 + (isNaN(parseInt(slot['attributes']['layer'], 10))
+                        ? 0
+                        : parseInt(slot['attributes']['layer'], 10)))
+            }
             var slottransparent = slot['attributes']['transparent'] || 'N'
             var slotitem = slot['elements']
 
@@ -450,6 +463,18 @@ function getLayoutXML(result2) {
                         htmlFunc(slotitem, slotid)
                     } catch (error) {
                         console.error('[LayoutXML] Error in htmlFunc for slot:', slotid, 'Error:', error.message, error.stack);
+                    }
+                } //widget slot
+                else if (slot['name'] == 'widget') {
+                    try {
+                        console.log('[LayoutXML] WIDGET slot detected - slotid:', slotid);
+                        if (typeof widgetFunc === 'function') {
+                            widgetFunc(slot, slotid)
+                        } else {
+                            console.error('[LayoutXML] widgetFunc is not available for slot:', slotid);
+                        }
+                    } catch (error) {
+                        console.error('[LayoutXML] Error in widgetFunc for slot:', slotid, 'Error:', error.message, error.stack);
                     }
                 } //table slot
                 else if (slot['name'] == 'table') {
