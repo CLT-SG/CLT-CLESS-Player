@@ -125,8 +125,21 @@ test('a slot outside its date range is inactive', () => {
 
 test('the offline fallback escapes and truncates the cached payload', () => {
     assert.strictEqual(widget.widgetEscape('<b>&</b>'), '&lt;b&gt;&amp;&lt;/b&gt;')
+    assert.strictEqual(widget.widgetEscape('http://x/"y"'), 'http://x/&quot;y&quot;')
     assert.strictEqual(widget.widgetSummarise('27 C'), '27 C')
     assert.ok(widget.widgetSummarise({ rows: new Array(500).fill({ a: 1 }) }).length <= 800)
+})
+
+test('analytics event url keeps the hostserver app prefix and never omits /demo', () => {
+    global.config = { hostserver: 'https://cless5.closed-loop.biz/demo' }
+    try {
+        assert.strictEqual(
+            widget.widgetEventUrl(),
+            'https://cless5.closed-loop.biz/demo/widget/event/'
+        )
+    } finally {
+        delete global.config
+    }
 })
 
 test('a malformed time is ignored instead of hiding the slot', () => {

@@ -52,6 +52,16 @@ and exposes `widgetFunc(slot, slotid)` for `layoutxml.js`.
   rebuilt, so no timer of a removed slot keeps firing.
 * `errorCode -3` (aborted) is ignored, because that is what a rotation swap produces.
 
+## Cloudflare / cookie sessions
+
+Widget `<webview>` elements use the **default Electron session** (same as HTML
+slots). Do not put widgets in a separate `partition=` — a distinct partition
+does not inherit `cf_clearance` / auth cookies, so Cloudflare-protected hosts
+show a blank challenge page instead of the widget.
+
+Analytics POSTs to `/<prefix>/widget/event/` from the player shell. A GET to
+that URL is only a health probe and must not be treated as a widget failure.
+
 ## Integration test plan
 
 1. Publish a layout from CLESS-Server that contains several widget slots (mixed types + two instances of the same type).

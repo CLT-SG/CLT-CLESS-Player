@@ -203,7 +203,10 @@ function widgetScheduleOf(attributes) {
 
 function widgetEscape(value) {
     return String(value === undefined || value === null ? '' : value)
-        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
 }
 
 function widgetSummarise(data) {
@@ -289,11 +292,13 @@ WidgetSlotInstance.prototype.initialize = function () {
 
     var first = this.items[0]
     var viewHtml
+    // Match HTML slots: use the default Electron session (no custom partition)
+    // so Cloudflare / auth cookies from layout fetches are available. A separate
+    // persist:widgets partition previously loaded the challenge page instead of
+    // the widget, which looked like a blank slot.
     if (this.useWebview) {
         viewHtml =
             '<webview id="widget-' + this.slotid + '" class="widget-slot-view" ' +
-            'partition="persist:widgets" ' +
-            (this.interactive ? '' : 'disablewebsecurity ') +
             'src="' + widgetEscape(first.url) + '"></webview>'
     } else {
         viewHtml =
@@ -627,12 +632,13 @@ function widgetReport(event) {
 }
 
 function widgetEventUrl() {
-    var origin = widgetHostOrigin()
     var host = ''
     try { host = (config && config.hostserver) || '' } catch (e) { host = '' }
+    // hostserver already includes the app prefix (e.g. https://host/demo)
     if (host) {
         return String(host).replace(/\/$/, '') + '/widget/event/'
     }
+    var origin = widgetHostOrigin()
     if (!origin) return ''
     return origin + '/widget/event/'
 }
@@ -647,23 +653,52 @@ function widgetFlushMetrics(metrics) {
     var payload = { player: widgetPlayerId(), events: events }
     if (typeof dsid !== 'undefined' && dsid) payload.ds = dsid
     if (metrics) payload.metrics = metrics
+    var body = JSON.stringify(payload)
 
-    $.ajax({
-        url: url,
-        type: 'POST',
-        contentType: 'application/json',
-        data: JSON.stringify(payload),
-        timeout: 15000,
-        success: function () {
-            try { localStorage.removeItem(WIDGET_QUEUE_KEY) } catch (e) { /* quota */ }
-        },
-        error: function () {
-            widgetMetricQueue = events.concat(widgetMetricQueue)
-            try {
-                localStorage.setItem(WIDGET_QUEUE_KEY, JSON.stringify(widgetMetricQueue))
-            } catch (e) { /* quota */ }
+    function requeue() {
+        widgetMetricQueue = events.concat(widgetMetricQueue)
+        try {
+            localStorage.setItem(WIDGET_QUEUE_KEY, JSON.stringify(widgetMetricQueue))
+        } catch (e) { /* quota */ }
+    }
+
+    // Prefer fetch with an explicit POST. Analytics must never surface as a
+    // player-facing failure (and must never use GET against the ingest URL).
+    try {
+        if (typeof fetch === 'function') {
+            fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: body,
+                mode: 'cors',
+                keepalive: true
+            }).then(function (response) {
+                if (response && response.ok) {
+                    try { localStorage.removeItem(WIDGET_QUEUE_KEY) } catch (e) { /* quota */ }
+                } else {
+                    requeue()
+                }
+            }).catch(function () {
+                requeue()
+            })
+            return
         }
-    })
+    } catch (e) { /* fall through */ }
+
+    if (typeof $ !== 'undefined' && $.ajax) {
+        $.ajax({
+            url: url,
+            type: 'POST',
+            method: 'POST',
+            contentType: 'application/json',
+            data: body,
+            timeout: 15000,
+            success: function () {
+                try { localStorage.removeItem(WIDGET_QUEUE_KEY) } catch (e) { /* quota */ }
+            },
+            error: function () { requeue() }
+        })
+    }
 }
 
 function widgetPlayerMetrics() {
@@ -720,6 +755,7 @@ if (typeof module !== 'undefined' && module && module.exports) {
         widgetEscape: widgetEscape,
         widgetAbsoluteUrl: widgetAbsoluteUrl,
         widgetHostOrigin: widgetHostOrigin,
+        widgetEventUrl: widgetEventUrl,
         widgetDiagnostics: widgetDiagnostics,
         WidgetSlotInstance: WidgetSlotInstance,
         WIDGET_CONTRACT_VERSION: WIDGET_CONTRACT_VERSION
