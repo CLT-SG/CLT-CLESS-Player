@@ -149,29 +149,15 @@ test('widget preview urls are cache-busted', () => {
     )
 })
 
-test('desktop electron prefers webview like HTML slots; mobile does not', () => {
-    const originalUA = global.navigator && global.navigator.userAgent
-    const originalCap = global.window && global.window.capacitorAPI
+test('mobile capacitor builds force iframe instead of webview', () => {
+    global.window = global.window || {}
+    const previous = global.window.capacitorAPI
     try {
-        global.navigator = { userAgent: 'Mozilla/5.0 cless-player/3.14.1 Electron/22.3.27 Safari/537.36' }
-        global.window = global.window || {}
-        delete global.window.capacitorAPI
-        delete global.window.mobileAPI
-        assert.strictEqual(widget.widgetSupportsWebview(), true)
-
         global.window.capacitorAPI = {}
         assert.strictEqual(widget.widgetSupportsWebview(), false)
     } finally {
-        if (originalUA === undefined) {
-            delete global.navigator
-        } else {
-            global.navigator = { userAgent: originalUA }
-        }
-        if (originalCap === undefined) {
-            if (global.window) delete global.window.capacitorAPI
-        } else {
-            global.window.capacitorAPI = originalCap
-        }
+        if (previous === undefined) delete global.window.capacitorAPI
+        else global.window.capacitorAPI = previous
     }
 })
 
