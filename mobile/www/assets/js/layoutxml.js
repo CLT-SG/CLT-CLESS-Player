@@ -278,8 +278,17 @@ function getLayoutXML(result2) {
             var slotleft = slot['attributes']['left'] || 0
             var slotwidth = slot['attributes']['width'] || 100
             var slotheight = slot['attributes']['height'] || 100
+            // Prefer the layout editor "layer". Widgets are overlays and must
+            // sit above media/text/html even when layer defaults to 0.
             var slotlayer = parseInt(slot['attributes']['layer'], 10)
             if (isNaN(slotlayer)) slotlayer = index
+            if (slot['name'] === 'widget') {
+                slotlayer = (typeof widgetStackZIndex === 'function')
+                    ? widgetStackZIndex(slot['attributes']['layer'])
+                    : (10000 + (isNaN(parseInt(slot['attributes']['layer'], 10))
+                        ? 0
+                        : parseInt(slot['attributes']['layer'], 10)))
+            }
             var slottransparent = slot['attributes']['transparent'] || 'N'
             var slotitem = slot['elements']
 

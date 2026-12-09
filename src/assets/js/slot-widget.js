@@ -23,6 +23,19 @@ var WIDGET_RETRY_MIN = 5000
 var WIDGET_RETRY_MAX = 120000
 var WIDGET_SCHEDULE_INTERVAL = 20000
 var WIDGET_CONTRACT_VERSION = '1'
+// Widgets are overlays: keep them above media/text/html even when the XML
+// layer is the default 0 (Layout Editor also paints widgets last / on top).
+var WIDGET_STACK_BASE = 10000
+
+/**
+ * Resolve the CSS z-index for a widget slot.
+ * Relative layer order among widgets is preserved (base + layer).
+ */
+function widgetStackZIndex(layer) {
+    var parsed = parseInt(layer, 10)
+    if (isNaN(parsed)) parsed = 0
+    return WIDGET_STACK_BASE + parsed
+}
 
 var widgetSlotRegistry = {}
 var widgetDataCache = {}
@@ -305,14 +318,11 @@ WidgetSlotInstance.prototype.initialize = function () {
         })
     }
     container.addClass('widget-slot')
-    // Honour the slot layer from layout XML so later media/text slots do not
-    // paint over the widget when they share the same screen region.
-    var layer = parseInt(this.attributes['layer'], 10)
-    if (isNaN(layer)) layer = 0
+    // Widgets stack above media/text/html; layer still orders widgets vs widgets.
     container.css({
         overflow: 'hidden',
         position: container.css('position') || 'absolute',
-        'z-index': layer
+        'z-index': widgetStackZIndex(this.attributes['layer'])
     })
 
     var first = this.items[0]
@@ -809,8 +819,10 @@ if (typeof module !== 'undefined' && module && module.exports) {
         widgetViewUrl: widgetViewUrl,
         widgetSupportsWebview: widgetSupportsWebview,
         widgetFitView: widgetFitView,
+        widgetStackZIndex: widgetStackZIndex,
         widgetDiagnostics: widgetDiagnostics,
         WidgetSlotInstance: WidgetSlotInstance,
-        WIDGET_CONTRACT_VERSION: WIDGET_CONTRACT_VERSION
+        WIDGET_CONTRACT_VERSION: WIDGET_CONTRACT_VERSION,
+        WIDGET_STACK_BASE: WIDGET_STACK_BASE
     }
 }

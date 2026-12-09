@@ -149,6 +149,15 @@ test('widget preview urls are cache-busted', () => {
     )
 })
 
+test('widgets stack above media/text even when layer is 0', () => {
+    assert.strictEqual(widget.WIDGET_STACK_BASE, 10000)
+    assert.strictEqual(widget.widgetStackZIndex(0), 10000)
+    assert.strictEqual(widget.widgetStackZIndex('2'), 10002)
+    assert.strictEqual(widget.widgetStackZIndex(undefined), 10000)
+    // Media/text commonly sit at layer 0–N; widgets must clear that range.
+    assert.ok(widget.widgetStackZIndex(0) > 100)
+})
+
 test('mobile capacitor builds force iframe instead of webview', () => {
     global.window = global.window || {}
     const previous = global.window.capacitorAPI
