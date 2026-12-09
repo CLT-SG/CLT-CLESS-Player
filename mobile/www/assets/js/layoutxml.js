@@ -278,7 +278,8 @@ function getLayoutXML(result2) {
             var slotleft = slot['attributes']['left'] || 0
             var slotwidth = slot['attributes']['width'] || 100
             var slotheight = slot['attributes']['height'] || 100
-            var slotlayer = index
+            var slotlayer = parseInt(slot['attributes']['layer'], 10)
+            if (isNaN(slotlayer)) slotlayer = index
             var slottransparent = slot['attributes']['transparent'] || 'N'
             var slotitem = slot['elements']
 

@@ -95,11 +95,21 @@ function widgetPlayerId() {
 }
 
 function widgetSupportsWebview() {
-    // Widgets are published HTML pages. Prefer <iframe> everywhere:
-    // the BrowserWindow already has webSecurity:false, iframes share the
-    // default cookie jar (Cloudflare clearance), and HTML-slot-style
-    // <webview> guests have been blank on protected hosts.
-    return false
+    try {
+        // Capacitor / mobile builds use iframes; desktop Electron matches HTML slots
+        // and hosts widgets in a <webview> (no custom partition — same cookie jar).
+        if (typeof window !== 'undefined' && (window.capacitorAPI || window.mobileAPI)) {
+            return false
+        }
+        var ua = (typeof navigator !== 'undefined' && navigator.userAgent) || ''
+        if (/Electron\//i.test(ua)) return true
+        if (typeof process !== 'undefined' && process.versions && process.versions.electron) {
+            return true
+        }
+        return false
+    } catch (e) {
+        return false
+    }
 }
 
 function widgetViewUrl(item) {
@@ -295,21 +305,34 @@ WidgetSlotInstance.prototype.initialize = function () {
         })
     }
     container.addClass('widget-slot')
-    container.css({ overflow: 'hidden', position: container.css('position') || 'absolute' })
+    // Honour the slot layer from layout XML so later media/text slots do not
+    // paint over the widget when they share the same screen region.
+    var layer = parseInt(this.attributes['layer'], 10)
+    if (isNaN(layer)) layer = 0
+    container.css({
+        overflow: 'hidden',
+        position: container.css('position') || 'absolute',
+        'z-index': layer
+    })
 
     var first = this.items[0]
     var firstUrl = widgetViewUrl(first)
+    var boxW = Math.max(1, Math.round(container.width() || parseInt(this.attributes['width'], 10) || 400))
+    var boxH = Math.max(1, Math.round(container.height() || parseInt(this.attributes['height'], 10) || 300))
     var viewHtml
-    // iframes share the player cookie jar and fill the slot CSS box reliably.
+    // Desktop: same <webview> element HTML slots use. Size with explicit px —
+    // percentage height on guests often collapses to an invisible box.
     if (this.useWebview) {
         viewHtml =
-            '<webview id="widget-' + this.slotid + '" class="widget-slot-view html-slot" ' +
-            'src="' + widgetEscape(firstUrl) + '"></webview>'
+            '<webview id="widget-' + this.slotid + '" class="widget-slot-view" ' +
+            'src="' + widgetEscape(firstUrl) + '" ' +
+            'style="width:' + boxW + 'px;height:' + boxH + 'px;display:inline-flex;"></webview>'
     } else {
         viewHtml =
             '<iframe id="widget-' + this.slotid + '" class="widget-slot-view" ' +
             'src="' + widgetEscape(firstUrl) + '" ' +
-            'width="100%" height="100%" ' +
+            'width="' + boxW + '" height="' + boxH + '" ' +
+            'style="width:' + boxW + 'px;height:' + boxH + 'px;" ' +
             'frameborder="0" scrolling="no" allow="autoplay; fullscreen"></iframe>'
     }
     container.html(
@@ -324,6 +347,7 @@ WidgetSlotInstance.prototype.initialize = function () {
             self.phase = 'ready'
             self.lastError = null
             widgetHideFallback(self.slotid)
+            widgetFitView(self.slotid)
             var item = self.items[self.index]
             if (item && self.startedAt) {
                 self.lastRenderAt = Date.now()
@@ -454,6 +478,24 @@ function widgetApplySchedule(slotid) {
     }
 }
 
+function widgetFitView(slotid) {
+    var container = document.getElementById('slot-' + slotid)
+    var view = document.getElementById('widget-' + slotid)
+    if (!container || !view) return
+    var boxW = Math.max(1, Math.round(container.clientWidth || container.offsetWidth || 0))
+    var boxH = Math.max(1, Math.round(container.clientHeight || container.offsetHeight || 0))
+    if (!boxW || !boxH) return
+    try {
+        view.style.width = boxW + 'px'
+        view.style.height = boxH + 'px'
+        view.style.display = view.tagName === 'WEBVIEW' ? 'inline-flex' : 'block'
+        if (view.tagName === 'IFRAME') {
+            view.setAttribute('width', String(boxW))
+            view.setAttribute('height', String(boxH))
+        }
+    } catch (e) { /* guest may be tearing down */ }
+}
+
 function widgetShowItem(slotid, index) {
     var state = widgetSlotRegistry[slotid]
     if (!state) return
@@ -469,6 +511,7 @@ function widgetShowItem(slotid, index) {
     if (view) {
         try {
             var nextUrl = widgetViewUrl(item)
+            widgetFitView(slotid)
             if (state.useWebview) {
                 view.setAttribute('src', nextUrl)
             } else {
@@ -765,6 +808,7 @@ if (typeof module !== 'undefined' && module && module.exports) {
         widgetEventUrl: widgetEventUrl,
         widgetViewUrl: widgetViewUrl,
         widgetSupportsWebview: widgetSupportsWebview,
+        widgetFitView: widgetFitView,
         widgetDiagnostics: widgetDiagnostics,
         WidgetSlotInstance: WidgetSlotInstance,
         WIDGET_CONTRACT_VERSION: WIDGET_CONTRACT_VERSION

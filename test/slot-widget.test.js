@@ -142,12 +142,37 @@ test('analytics event url keeps the hostserver app prefix and never omits /demo'
     }
 })
 
-test('widget views always use iframe and cache-bust the preview url', () => {
-    assert.strictEqual(widget.widgetSupportsWebview(), false)
+test('widget preview urls are cache-busted', () => {
     assert.strictEqual(
         widget.widgetViewUrl({ url: 'https://host/demo/widget/3/preview', version: '1' }),
         'https://host/demo/widget/3/preview?v=1'
     )
+})
+
+test('desktop electron prefers webview like HTML slots; mobile does not', () => {
+    const originalUA = global.navigator && global.navigator.userAgent
+    const originalCap = global.window && global.window.capacitorAPI
+    try {
+        global.navigator = { userAgent: 'Mozilla/5.0 cless-player/3.14.1 Electron/22.3.27 Safari/537.36' }
+        global.window = global.window || {}
+        delete global.window.capacitorAPI
+        delete global.window.mobileAPI
+        assert.strictEqual(widget.widgetSupportsWebview(), true)
+
+        global.window.capacitorAPI = {}
+        assert.strictEqual(widget.widgetSupportsWebview(), false)
+    } finally {
+        if (originalUA === undefined) {
+            delete global.navigator
+        } else {
+            global.navigator = { userAgent: originalUA }
+        }
+        if (originalCap === undefined) {
+            if (global.window) delete global.window.capacitorAPI
+        } else {
+            global.window.capacitorAPI = originalCap
+        }
+    }
 })
 
 test('a malformed time is ignored instead of hiding the slot', () => {

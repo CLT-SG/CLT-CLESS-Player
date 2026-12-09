@@ -323,14 +323,17 @@ body .window-controls-container .window-icon-bg .window-icon {
     height: 100%;
 }
 
+/* Match HTML-slot guests: webviews need an explicit box; avoid margin-top from .html-slot */
 .widget-slot-view,
 webview.widget-slot-view,
 iframe.widget-slot-view {
-    display: block;
+    display: inline-flex;
     width: 100%;
     height: 100%;
+    margin: 0;
     border: 0;
     background: transparent;
+    vertical-align: top;
 }
 
 .widget-slot-fallback {

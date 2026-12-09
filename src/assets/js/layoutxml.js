@@ -180,7 +180,10 @@ function getLayoutXML(result2) {
             var slotleft = slot['attributes']['left']
             var slotwidth = slot['attributes']['width']
             var slotheight = slot['attributes']['height']
-            var slotlayer = index
+            // Prefer the layout editor "layer" so widgets are not buried under
+            // later media/html slots that happen to come later in the XML list.
+            var slotlayer = parseInt(slot['attributes']['layer'], 10)
+            if (isNaN(slotlayer)) slotlayer = index
             var slottransparent = slot['attributes']['transparent']
             var slotitem = slot['elements']
 
