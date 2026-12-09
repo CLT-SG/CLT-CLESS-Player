@@ -158,6 +158,21 @@ test('widgets stack above media/text even when layer is 0', () => {
     assert.ok(widget.widgetStackZIndex(0) > 100)
 })
 
+test('widget items expose bg_transparent from XML', () => {
+    const opaque = widget.widgetSlotItems(slot({}, [
+        { id: '1', widget: '3', enabled: 'Y', path: '/w/3/preview', url: 'http://h/w/3/preview' }
+    ]))
+    assert.strictEqual(opaque[0].bgTransparent, false)
+
+    const clear = widget.widgetSlotItems(slot({}, [
+        {
+            id: '1', widget: '3', enabled: 'Y', bg_transparent: 'Y',
+            path: '/w/3/preview', url: 'http://h/w/3/preview'
+        }
+    ]))
+    assert.strictEqual(clear[0].bgTransparent, true)
+})
+
 test('mobile capacitor builds force iframe instead of webview', () => {
     global.window = global.window || {}
     const previous = global.window.capacitorAPI

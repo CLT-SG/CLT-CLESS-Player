@@ -23,6 +23,19 @@ var WIDGET_RETRY_MIN = 5000
 var WIDGET_RETRY_MAX = 120000
 var WIDGET_SCHEDULE_INTERVAL = 20000
 var WIDGET_CONTRACT_VERSION = '1'
+// Widgets are overlays: keep them above media/text/html even when the XML
+// layer is the default 0 (Layout Editor also paints widgets last / on top).
+var WIDGET_STACK_BASE = 10000
+
+/**
+ * Resolve the CSS z-index for a widget slot.
+ * Relative layer order among widgets is preserved (base + layer).
+ */
+function widgetStackZIndex(layer) {
+    var parsed = parseInt(layer, 10)
+    if (isNaN(parsed)) parsed = 0
+    return WIDGET_STACK_BASE + parsed
+}
 
 var widgetSlotRegistry = {}
 var widgetDataCache = {}
@@ -158,6 +171,7 @@ function widgetSlotItems(slot) {
             path: path,
             dataPath: dataPath,
             streamPath: streamPath,
+            bgTransparent: attributes['bg_transparent'] === 'Y',
             url: widgetAbsoluteUrl(url, path),
             dataUrl: widgetAbsoluteUrl(attributes['data'] || '', dataPath),
             streamUrl: widgetAbsoluteUrl(attributes['stream'] || '', streamPath),
@@ -305,14 +319,11 @@ WidgetSlotInstance.prototype.initialize = function () {
         })
     }
     container.addClass('widget-slot')
-    // Honour the slot layer from layout XML so later media/text slots do not
-    // paint over the widget when they share the same screen region.
-    var layer = parseInt(this.attributes['layer'], 10)
-    if (isNaN(layer)) layer = 0
+    // Widgets stack above media/text/html; layer still orders widgets vs widgets.
     container.css({
         overflow: 'hidden',
         position: container.css('position') || 'absolute',
-        'z-index': layer
+        'z-index': widgetStackZIndex(this.attributes['layer'])
     })
 
     var first = this.items[0]
@@ -320,20 +331,28 @@ WidgetSlotInstance.prototype.initialize = function () {
     var boxW = Math.max(1, Math.round(container.width() || parseInt(this.attributes['width'], 10) || 400))
     var boxH = Math.max(1, Math.round(container.height() || parseInt(this.attributes['height'], 10) || 300))
     var viewHtml
+    var transparentGuest = !!(first && first.bgTransparent)
+    // Transparent widgets need a clear guest surface so media behind shows through.
+    var guestStyle = 'width:' + boxW + 'px;height:' + boxH + 'px;display:inline-flex;background:transparent;'
     // Desktop: same <webview> element HTML slots use. Size with explicit px —
     // percentage height on guests often collapses to an invisible box.
     if (this.useWebview) {
         viewHtml =
-            '<webview id="widget-' + this.slotid + '" class="widget-slot-view" ' +
+            '<webview id="widget-' + this.slotid + '" class="widget-slot-view' +
+            (transparentGuest ? ' widget-slot-view-transparent' : '') + '" ' +
             'src="' + widgetEscape(firstUrl) + '" ' +
-            'style="width:' + boxW + 'px;height:' + boxH + 'px;display:inline-flex;"></webview>'
+            (transparentGuest ? 'allowtransparency="on" ' : '') +
+            'style="' + guestStyle + '"></webview>'
     } else {
         viewHtml =
-            '<iframe id="widget-' + this.slotid + '" class="widget-slot-view" ' +
+            '<iframe id="widget-' + this.slotid + '" class="widget-slot-view' +
+            (transparentGuest ? ' widget-slot-view-transparent' : '') + '" ' +
             'src="' + widgetEscape(firstUrl) + '" ' +
             'width="' + boxW + '" height="' + boxH + '" ' +
-            'style="width:' + boxW + 'px;height:' + boxH + 'px;" ' +
-            'frameborder="0" scrolling="no" allow="autoplay; fullscreen"></iframe>'
+            'style="' + guestStyle + '" ' +
+            'frameborder="0" scrolling="no" allow="autoplay; fullscreen"' +
+            (transparentGuest ? ' allowtransparency="true"' : '') +
+            '></iframe>'
     }
     container.html(
         viewHtml +
@@ -809,8 +828,10 @@ if (typeof module !== 'undefined' && module && module.exports) {
         widgetViewUrl: widgetViewUrl,
         widgetSupportsWebview: widgetSupportsWebview,
         widgetFitView: widgetFitView,
+        widgetStackZIndex: widgetStackZIndex,
         widgetDiagnostics: widgetDiagnostics,
         WidgetSlotInstance: WidgetSlotInstance,
-        WIDGET_CONTRACT_VERSION: WIDGET_CONTRACT_VERSION
+        WIDGET_CONTRACT_VERSION: WIDGET_CONTRACT_VERSION,
+        WIDGET_STACK_BASE: WIDGET_STACK_BASE
     }
 }

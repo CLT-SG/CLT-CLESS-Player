@@ -336,6 +336,10 @@ iframe.widget-slot-view {
     vertical-align: top;
 }
 
+.widget-slot-view-transparent {
+    background: transparent !important;
+}
+
 .widget-slot-fallback {
     display: none;
     position: absolute;

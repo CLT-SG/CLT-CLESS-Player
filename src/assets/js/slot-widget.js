@@ -171,6 +171,7 @@ function widgetSlotItems(slot) {
             path: path,
             dataPath: dataPath,
             streamPath: streamPath,
+            bgTransparent: attributes['bg_transparent'] === 'Y',
             url: widgetAbsoluteUrl(url, path),
             dataUrl: widgetAbsoluteUrl(attributes['data'] || '', dataPath),
             streamUrl: widgetAbsoluteUrl(attributes['stream'] || '', streamPath),
@@ -332,18 +333,26 @@ WidgetSlotInstance.prototype.initialize = function () {
     var viewHtml
     // Desktop: same <webview> element HTML slots use. Size with explicit px —
     // percentage height on guests often collapses to an invisible box.
+    var transparentGuest = !!(first && first.bgTransparent)
+    // Transparent widgets need a clear guest surface so media behind shows through.
+    var guestStyle = 'width:' + boxW + 'px;height:' + boxH + 'px;display:inline-flex;background:transparent;'
     if (this.useWebview) {
         viewHtml =
-            '<webview id="widget-' + this.slotid + '" class="widget-slot-view" ' +
+            '<webview id="widget-' + this.slotid + '" class="widget-slot-view' +
+            (transparentGuest ? ' widget-slot-view-transparent' : '') + '" ' +
             'src="' + widgetEscape(firstUrl) + '" ' +
-            'style="width:' + boxW + 'px;height:' + boxH + 'px;display:inline-flex;"></webview>'
+            (transparentGuest ? 'allowtransparency="on" ' : '') +
+            'style="' + guestStyle + '"></webview>'
     } else {
         viewHtml =
-            '<iframe id="widget-' + this.slotid + '" class="widget-slot-view" ' +
+            '<iframe id="widget-' + this.slotid + '" class="widget-slot-view' +
+            (transparentGuest ? ' widget-slot-view-transparent' : '') + '" ' +
             'src="' + widgetEscape(firstUrl) + '" ' +
             'width="' + boxW + '" height="' + boxH + '" ' +
-            'style="width:' + boxW + 'px;height:' + boxH + 'px;" ' +
-            'frameborder="0" scrolling="no" allow="autoplay; fullscreen"></iframe>'
+            'style="' + guestStyle + '" ' +
+            'frameborder="0" scrolling="no" allow="autoplay; fullscreen"' +
+            (transparentGuest ? ' allowtransparency="true"' : '') +
+            '></iframe>'
     }
     container.html(
         viewHtml +
