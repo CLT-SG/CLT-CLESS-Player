@@ -1,22 +1,19 @@
 /**
- * Widget slot renderer.
+ * Widget Slot Runtime for CLESS-Player.
  *
- * A widget slot is a layout region filled with one or more widgets published by
- * the server at /<prefix>/widget/<id>/preview. The player hosts each widget in a
- * <webview>, rotates the widgets of a slot by their duration, honours the slot
- * schedule, keeps a local copy of every widget so a screen keeps something on
- * display while the network is down, and reports render/refresh metrics back to
- * the server.
+ * Hosts widgets published by CLESS-Server at /<prefix>/widget/<id>/preview.
+ * Each layout <widget> slot becomes an independent runtime instance with its
+ * own webview/iframe, rotation timer, schedule check, offline cache and
+ * diagnostics. A failure in one slot never stops the others.
+ *
+ * Architecture:
+ *   WidgetRegistry  - slotid -> WidgetSlotInstance
+ *   WidgetSlotInstance - lifecycle: initialize / render / update / destroy
+ *   WidgetDataService  - offline cache + latency measurement
+ *   WidgetMetrics      - batched analytics to /widget/event/
  *
  * Called from layoutxml.js for every <widget> element of a layout.
  */
-
-var widgetSlotRegistry = {}      // slotid -> slot runtime state
-var widgetDataCache = {}         // widget id -> last known payload
-var widgetMetricQueue = []       // events waiting to be posted to the server
-var widgetMetricTimer = null
-var widgetPlayerTimer = null
-var widgetStartedAt = Date.now()
 
 var WIDGET_CACHE_PREFIX = 'widget-cache-'
 var WIDGET_QUEUE_KEY = 'widget-metric-queue'
@@ -25,31 +22,67 @@ var WIDGET_PLAYER_INTERVAL = 60000
 var WIDGET_RETRY_MIN = 5000
 var WIDGET_RETRY_MAX = 120000
 var WIDGET_SCHEDULE_INTERVAL = 20000
+var WIDGET_CONTRACT_VERSION = '1'
 
-function widgetLog(level, message) {
+var widgetSlotRegistry = {}
+var widgetDataCache = {}
+var widgetMetricQueue = []
+var widgetMetricTimer = null
+var widgetPlayerTimer = null
+var widgetStartedAt = Date.now()
+
+function widgetLog(level, message, detail) {
+    var text = 'Widget slot : ' + message
     try {
         if (typeof log !== 'undefined' && log[level]) {
-            log[level]('Widget slot : ' + message)
+            log[level](text)
+            if (detail && log.debug) log.debug(detail)
             return
         }
     } catch (e) { /* electron-log unavailable */ }
-    console.log('[widget] ' + message)
+    if (detail) {
+        console.log('[widget] ' + message, detail)
+    } else {
+        console.log('[widget] ' + message)
+    }
 }
 
 /**
- * Absolute widget URL. The server already writes absolute URLs, but a layout
- * exported from another host may carry a relative path.
+ * Resolve a widget URL against the player's configured hostserver.
+ *
+ * Absolute URLs from ds.xml may point at a hostname the player cannot reach
+ * (reverse proxy, IP vs DNS). Prefer relative path attributes and always
+ * rebuild against config.hostserver when available — same approach media uses.
  */
-function widgetAbsoluteUrl(url) {
-    if (!url) return ''
-    if (/^https?:\/\//i.test(url)) return url
+function widgetHostOrigin() {
     var host = ''
     try {
         host = (config && config.hostserver) || ''
     } catch (e) { host = '' }
-    if (!host) return url
-    var parts = host.split('/')
-    var origin = parts[0] + '//' + parts[2]
+    if (!host) return ''
+    var parts = String(host).split('/')
+    if (parts.length < 3) return host.replace(/\/$/, '')
+    return parts[0] + '//' + parts[2]
+}
+
+function widgetAbsoluteUrl(url, relativePath) {
+    var origin = widgetHostOrigin()
+    var path = relativePath || ''
+    if (path && origin) {
+        return origin + (path.charAt(0) === '/' ? path : '/' + path)
+    }
+    if (!url) return path || ''
+    if (/^https?:\/\//i.test(url)) {
+        if (!origin) return url
+        try {
+            var remotePath = url.replace(/^https?:\/\/[^/]+/i, '')
+            if (!remotePath) remotePath = '/'
+            return origin + remotePath
+        } catch (e) {
+            return url
+        }
+    }
+    if (!origin) return url
     return origin + (url.charAt(0) === '/' ? url : '/' + url)
 }
 
@@ -61,42 +94,64 @@ function widgetPlayerId() {
     return 'unknown'
 }
 
+function widgetSupportsWebview() {
+    try {
+        if (window.capacitorAPI || window.mobileAPI) return false
+        return typeof document !== 'undefined' && !!document.createElement('webview').constructor
+    } catch (e) {
+        return false
+    }
+}
+
 /**
- * Read the <item> children of a <widget> element into plain objects.
+ * Read the <item> children of a <widget> element into plain contract objects.
  */
 function widgetSlotItems(slot) {
     var items = []
-    var elements = slot['elements']
+    var elements = slot && slot['elements']
     if (!elements) return items
     Object.keys(elements).forEach(function (key) {
         var element = elements[key]
         if (!element || element['name'] !== 'item') return
         var attributes = element['attributes'] || {}
         if (attributes['enabled'] === 'N') return
+        var path = attributes['path'] || ''
         var url = attributes['url'] || ''
         if (!url && element['elements'] && element['elements'][0]) {
             url = element['elements'][0]['text'] || ''
         }
-        if (!url) return
+        if (!url && !path) return
+        var dataPath = attributes['data_path'] || ''
+        var streamPath = attributes['stream_path'] || ''
         items.push({
             id: attributes['id'],
             widget: attributes['widget'],
             name: attributes['name'] || '',
+            type: attributes['type'] || attributes['template'] || '',
+            template: attributes['template'] || attributes['type'] || '',
             renderer: attributes['renderer'] || 'custom',
+            category: attributes['category'] || '',
+            version: attributes['version'] || '',
+            contract: attributes['contract'] || WIDGET_CONTRACT_VERSION,
             duration: (parseInt(attributes['duration'], 10) || 60) * 1000,
             refresh: parseInt(attributes['refresh'], 10) || 0,
+            transport: attributes['transport'] || 'polling',
+            cache: parseInt(attributes['cache'], 10) || 0,
             offline: attributes['offline'] !== 'N',
-            url: widgetAbsoluteUrl(url),
-            dataUrl: widgetAbsoluteUrl(attributes['data'] || '')
+            path: path,
+            dataPath: dataPath,
+            streamPath: streamPath,
+            url: widgetAbsoluteUrl(url, path),
+            dataUrl: widgetAbsoluteUrl(attributes['data'] || '', dataPath),
+            streamUrl: widgetAbsoluteUrl(attributes['stream'] || '', streamPath),
+            realtime: attributes['realtime'] || '',
+            topic: attributes['topic'] || '',
+            theme: attributes['theme'] || ''
         })
     })
     return items
 }
 
-/**
- * Re-evaluate the slot schedule locally: a player that was offline when the
- * layout XML was generated must still switch the slot on and off on time.
- */
 function widgetSlotActive(schedule, now) {
     if (!schedule || !schedule.enabled) return true
     now = now || new Date()
@@ -133,96 +188,241 @@ function widgetMinutes(value) {
 
 function widgetScheduleOf(attributes) {
     var days = (attributes['days'] || '').split(',').filter(function (d) { return d !== '' })
+    // Accept both documented starttime/endtime and legacy timestart/timeend.
+    var starttime = attributes['starttime'] || attributes['timestart'] || ''
+    var endtime = attributes['endtime'] || attributes['timeend'] || ''
     return {
         enabled: attributes['scheduled'] === 'Y',
         days: days,
-        starttime: attributes['starttime'] || '',
-        endtime: attributes['endtime'] || '',
-        start: attributes['start'] ? new Date(attributes['start'].replace(' ', 'T')) : null,
-        end: attributes['end'] ? new Date(attributes['end'].replace(' ', 'T')) : null
+        starttime: starttime,
+        endtime: endtime,
+        start: attributes['start'] ? new Date(String(attributes['start']).replace(' ', 'T')) : null,
+        end: attributes['end'] ? new Date(String(attributes['end']).replace(' ', 'T')) : null
+    }
+}
+
+function widgetEscape(value) {
+    return String(value === undefined || value === null ? '' : value)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+function widgetSummarise(data) {
+    if (data === null || data === undefined) return ''
+    if (typeof data === 'string' || typeof data === 'number') return String(data)
+    try {
+        return JSON.stringify(data, null, 2).slice(0, 800)
+    } catch (e) {
+        return ''
+    }
+}
+
+function widgetDiagnostics(slotid) {
+    var state = widgetSlotRegistry[slotid]
+    if (!state) return null
+    var item = state.items[state.index] || null
+    return {
+        slotId: slotid,
+        layoutId: state.layoutId || '',
+        name: state.name,
+        phase: state.phase,
+        itemCount: state.items.length,
+        index: state.index,
+        widgetId: item ? item.widget : null,
+        widgetType: item ? (item.type || item.renderer) : null,
+        widgetName: item ? item.name : null,
+        url: item ? item.url : null,
+        lastRenderAt: state.lastRenderAt || null,
+        lastError: state.lastError || null,
+        lastDataAt: item ? (widgetDataCache[item.widget] && widgetDataCache[item.widget].fetched_at) : null,
+        retry: state.retry,
+        contract: item ? item.contract : WIDGET_CONTRACT_VERSION
     }
 }
 
 /**
- * Render a widget slot. ``slot`` is the parsed <widget> element, ``slotid`` the
- * id used for the #slot-<id> container already placed by layoutxml.js.
+ * WidgetSlotInstance lifecycle — one per layout slot.
  */
-function widgetFunc(slot, slotid) {
-    var attributes = slot['attributes'] || {}
-    var items = widgetSlotItems(slot)
-    var container = $('#slot-' + slotid)
+function WidgetSlotInstance(slot, slotid) {
+    this.slotid = slotid
+    this.attributes = (slot && slot['attributes']) || {}
+    this.items = widgetSlotItems(slot)
+    this.index = 0
+    this.schedule = widgetScheduleOf(this.attributes)
+    this.interactive = this.attributes['interactive'] === 'Y'
+    this.rotation = parseInt(this.attributes['rotation'], 10) || 0
+    this.layoutId = this.attributes['layout'] || ''
+    this.name = this.attributes['name'] || ''
+    this.rotateTimer = null
+    this.scheduleTimer = null
+    this.retryTimer = null
+    this.retry = WIDGET_RETRY_MIN
+    this.startedAt = 0
+    this.lastRenderAt = null
+    this.lastError = null
+    this.phase = 'created'
+    this.useWebview = widgetSupportsWebview()
+    this._bound = {}
+}
 
-    if (!items.length) {
-        widgetLog('warn', 'slot ' + slotid + ' has no enabled widget')
+WidgetSlotInstance.prototype.initialize = function () {
+    var self = this
+    var container = $('#slot-' + this.slotid)
+    this.phase = 'initializing'
+    if (!this.items.length) {
+        this.phase = 'empty'
+        this.lastError = 'no enabled widget'
+        widgetLog('warn', 'slot ' + this.slotid + ' has no enabled widget')
         return
     }
 
-    widgetStopSlot(slotid)
+    widgetStopSlot(this.slotid)
+    widgetSlotRegistry[this.slotid] = this
 
-    var state = {
-        slotid: slotid,
-        name: attributes['name'] || '',
-        items: items,
-        index: 0,
-        schedule: widgetScheduleOf(attributes),
-        interactive: attributes['interactive'] === 'Y',
-        rotation: parseInt(attributes['rotation'], 10) || 0,
-        rotateTimer: null,
-        scheduleTimer: null,
-        retry: WIDGET_RETRY_MIN,
-        startedAt: 0
-    }
-    widgetSlotRegistry[slotid] = state
-
-    if (state.rotation) {
+    if (this.rotation) {
         container.css({
-            'transform': 'rotate(' + state.rotation + 'deg)',
+            'transform': 'rotate(' + this.rotation + 'deg)',
             'transform-origin': 'center center'
         })
     }
     container.addClass('widget-slot')
+    container.css({ overflow: 'hidden', position: container.css('position') || 'absolute' })
+
+    var first = this.items[0]
+    var viewHtml
+    if (this.useWebview) {
+        viewHtml =
+            '<webview id="widget-' + this.slotid + '" class="widget-slot-view" ' +
+            'partition="persist:widgets" ' +
+            (this.interactive ? '' : 'disablewebsecurity ') +
+            'src="' + widgetEscape(first.url) + '"></webview>'
+    } else {
+        viewHtml =
+            '<iframe id="widget-' + this.slotid + '" class="widget-slot-view" ' +
+            'src="' + widgetEscape(first.url) + '" ' +
+            'frameborder="0" scrolling="no" allow="autoplay; fullscreen"></iframe>'
+    }
     container.html(
-        '<webview id="widget-' + slotid + '" class="widget-slot-view" ' +
-        'partition="persist:widgets" ' +
-        (state.interactive ? '' : 'disablewebsecurity="off" ') +
-        'src="about:blank"></webview>' +
-        '<div id="widget-fallback-' + slotid + '" class="widget-slot-fallback"></div>'
+        viewHtml +
+        '<div id="widget-fallback-' + this.slotid + '" class="widget-slot-fallback"></div>'
     )
 
-    var view = document.getElementById('widget-' + slotid)
+    var view = document.getElementById('widget-' + this.slotid)
     if (view) {
-        view.addEventListener('dom-ready', function () {
-            state.retry = WIDGET_RETRY_MIN
-            widgetHideFallback(slotid)
-            var item = state.items[state.index]
-            if (item && state.startedAt) {
+        this._bound.domReady = function () {
+            self.retry = WIDGET_RETRY_MIN
+            self.phase = 'ready'
+            self.lastError = null
+            widgetHideFallback(self.slotid)
+            var item = self.items[self.index]
+            if (item && self.startedAt) {
+                self.lastRenderAt = Date.now()
                 widgetReport({
                     widget: item.widget,
-                    slot: slotid,
+                    slot: self.slotid,
                     type: 'render',
-                    render_time: Date.now() - state.startedAt
+                    render_time: Date.now() - self.startedAt
                 })
             }
-        })
-        view.addEventListener('did-fail-load', function (event) {
-            if (event.errorCode === -3) return   // aborted, e.g. a rotation swap
-            widgetLog('warn', 'slot ' + slotid + ' failed to load: ' + event.errorDescription)
-            widgetShowFallback(slotid, event.errorDescription)
-            widgetRetryLater(slotid)
-        })
-        view.addEventListener('crashed', function () {
-            widgetLog('warn', 'slot ' + slotid + ' webview crashed')
-            widgetShowFallback(slotid, 'renderer crashed')
-            widgetRetryLater(slotid)
-        })
+            widgetLog('info', 'slot ' + self.slotid + ' rendered', widgetDiagnostics(self.slotid))
+        }
+        this._bound.failLoad = function (event) {
+            if (event && event.errorCode === -3) return
+            var reason = (event && (event.errorDescription || event.message)) || 'load failed'
+            self.phase = 'error'
+            self.lastError = reason
+            widgetLog('warn', 'slot ' + self.slotid + ' failed to load: ' + reason)
+            widgetShowFallback(self.slotid, reason)
+            widgetRetryLater(self.slotid)
+        }
+        this._bound.crashed = function () {
+            self.phase = 'error'
+            self.lastError = 'renderer crashed'
+            widgetLog('warn', 'slot ' + self.slotid + ' view crashed')
+            widgetShowFallback(self.slotid, 'renderer crashed')
+            widgetRetryLater(self.slotid)
+        }
+        if (this.useWebview) {
+            view.addEventListener('dom-ready', this._bound.domReady)
+            view.addEventListener('did-fail-load', this._bound.failLoad)
+            view.addEventListener('crashed', this._bound.crashed)
+        } else {
+            view.addEventListener('load', this._bound.domReady)
+            view.addEventListener('error', this._bound.failLoad)
+        }
     }
 
-    widgetApplySchedule(slotid)
-    state.scheduleTimer = setInterval(function () {
-        widgetApplySchedule(slotid)
+    this.startedAt = Date.now()
+    this.index = 0
+    this.phase = 'loading'
+    widgetReport({ widget: first.widget, slot: this.slotid, type: 'view' })
+    widgetCacheData(first)
+
+    this.scheduleTimer = setInterval(function () {
+        widgetApplySchedule(self.slotid)
     }, WIDGET_SCHEDULE_INTERVAL)
+    widgetApplySchedule(this.slotid)
+
+    if (this.items.length > 1) {
+        this.rotateTimer = setTimeout(function () {
+            widgetShowItem(self.slotid, 1)
+        }, first.duration)
+    }
 
     widgetStartMetrics()
+    widgetLog('info', 'slot ' + this.slotid + ' initialized with ' + this.items.length + ' widget(s)')
+}
+
+WidgetSlotInstance.prototype.render = function () {
+    return widgetShowItem(this.slotid, this.index)
+}
+
+WidgetSlotInstance.prototype.destroy = function () {
+    this.phase = 'destroyed'
+    if (this.rotateTimer) clearTimeout(this.rotateTimer)
+    if (this.scheduleTimer) clearInterval(this.scheduleTimer)
+    if (this.retryTimer) clearTimeout(this.retryTimer)
+    this.rotateTimer = null
+    this.scheduleTimer = null
+    this.retryTimer = null
+    var view = document.getElementById('widget-' + this.slotid)
+    if (view) {
+        try {
+            if (this._bound.domReady) view.removeEventListener('dom-ready', this._bound.domReady)
+            if (this._bound.failLoad) view.removeEventListener('did-fail-load', this._bound.failLoad)
+            if (this._bound.crashed) view.removeEventListener('crashed', this._bound.crashed)
+            if (this._bound.domReady) view.removeEventListener('load', this._bound.domReady)
+            if (this._bound.failLoad) view.removeEventListener('error', this._bound.failLoad)
+        } catch (e) { /* already detached */ }
+        try {
+            if (this.useWebview) {
+                view.setAttribute('src', 'about:blank')
+            } else {
+                view.src = 'about:blank'
+            }
+        } catch (e2) { /* torn down */ }
+    }
+    this.startedAt = 0
+    this._bound = {}
+}
+
+/**
+ * Public entry point used by layoutxml.js.
+ */
+function widgetFunc(slot, slotid) {
+    try {
+        var instance = new WidgetSlotInstance(slot, slotid)
+        instance.initialize()
+    } catch (error) {
+        widgetLog('error', 'slot ' + slotid + ' failed to initialize: ' + (error && error.message ? error.message : error))
+        try {
+            $('#slot-' + slotid).html(
+                '<div class="widget-slot-fallback" style="display:block">' +
+                '<div class="widget-slot-fallback-name">Widget error</div>' +
+                '<div class="widget-slot-fallback-time">' + widgetEscape(error && error.message ? error.message : error) + '</div>' +
+                '</div>'
+            )
+        } catch (e) { /* keep layout alive */ }
+    }
 }
 
 function widgetApplySchedule(slotid) {
@@ -234,7 +434,7 @@ function widgetApplySchedule(slotid) {
         if (container.is(':hidden')) {
             container.show()
         }
-        if (!state.startedAt) {
+        if (!state.startedAt || state.phase === 'paused') {
             widgetShowItem(slotid, state.index)
         }
     } else {
@@ -251,13 +451,24 @@ function widgetShowItem(slotid, index) {
 
     state.index = index
     state.startedAt = Date.now()
+    state.phase = 'loading'
+    state.lastError = null
 
     var view = document.getElementById('widget-' + slotid)
     if (view) {
         try {
-            view.setAttribute('src', item.url)
+            if (state.useWebview) {
+                view.setAttribute('src', item.url)
+            } else {
+                view.src = item.url
+            }
         } catch (e) {
+            state.phase = 'error'
+            state.lastError = e.message
             widgetLog('warn', 'unable to set widget url: ' + e.message)
+            widgetShowFallback(slotid, e.message)
+            widgetRetryLater(slotid)
+            return
         }
     }
     widgetReport({ widget: item.widget, slot: slotid, type: 'view' })
@@ -279,18 +490,29 @@ function widgetPauseSlot(slotid) {
         state.rotateTimer = null
     }
     state.startedAt = 0
+    state.phase = 'paused'
     var view = document.getElementById('widget-' + slotid)
     if (view) {
-        try { view.setAttribute('src', 'about:blank') } catch (e) { /* torn down */ }
+        try {
+            if (state.useWebview) {
+                view.setAttribute('src', 'about:blank')
+            } else {
+                view.src = 'about:blank'
+            }
+        } catch (e) { /* torn down */ }
     }
 }
 
 function widgetStopSlot(slotid) {
     var state = widgetSlotRegistry[slotid]
     if (!state) return
-    if (state.rotateTimer) clearTimeout(state.rotateTimer)
-    if (state.scheduleTimer) clearInterval(state.scheduleTimer)
-    if (state.retryTimer) clearTimeout(state.retryTimer)
+    if (typeof state.destroy === 'function') {
+        state.destroy()
+    } else {
+        if (state.rotateTimer) clearTimeout(state.rotateTimer)
+        if (state.scheduleTimer) clearInterval(state.scheduleTimer)
+        if (state.retryTimer) clearTimeout(state.retryTimer)
+    }
     delete widgetSlotRegistry[slotid]
 }
 
@@ -310,11 +532,6 @@ function widgetRetryLater(slotid) {
     }, delay)
 }
 
-/**
- * Offline fallback: the published page caches its own data, but when the page
- * itself cannot be reached the player still shows the widget name and the last
- * payload it saw, instead of an error page.
- */
 function widgetShowFallback(slotid, reason) {
     var state = widgetSlotRegistry[slotid]
     if (!state) return
@@ -341,27 +558,10 @@ function widgetHideFallback(slotid) {
     $('#widget-fallback-' + slotid).hide().empty()
 }
 
-function widgetSummarise(data) {
-    if (data === null || data === undefined) return ''
-    if (typeof data === 'string' || typeof data === 'number') return String(data)
-    try {
-        return JSON.stringify(data, null, 2).slice(0, 800)
-    } catch (e) {
-        return ''
-    }
-}
-
-function widgetEscape(value) {
-    return String(value === undefined || value === null ? '' : value)
-        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-}
-
-/**
- * Keep a player-side copy of the widget payload for the offline fallback and
- * measure the data source latency for the server analytics.
- */
 function widgetCacheData(item) {
-    if (!item.dataUrl || !item.offline) return
+    if (!item || !item.dataUrl || !item.offline) return
+    if (item._refreshing) return
+    item._refreshing = true
     var started = Date.now()
     $.ajax({
         url: item.dataUrl,
@@ -369,8 +569,10 @@ function widgetCacheData(item) {
         dataType: 'json',
         timeout: 15000,
         success: function (payload) {
+            item._refreshing = false
             var latency = Date.now() - started
             if (payload && payload.ok) {
+                payload.fetched_at = new Date().toISOString()
                 widgetDataCache[item.widget] = payload
                 try {
                     localStorage.setItem(WIDGET_CACHE_PREFIX + item.widget, JSON.stringify(payload))
@@ -390,6 +592,7 @@ function widgetCacheData(item) {
             }
         },
         error: function (xhr, status) {
+            item._refreshing = false
             widgetReport({
                 widget: item.widget,
                 type: 'refresh_fail',
@@ -412,10 +615,6 @@ function widgetReadCache(widgetid) {
     }
 }
 
-/**
- * Analytics. Events are batched and survive a restart, so a screen that loses
- * the network still reports what happened once it is back.
- */
 function widgetReport(event) {
     event.at = new Date().toISOString()
     widgetMetricQueue.push(event)
@@ -428,11 +627,14 @@ function widgetReport(event) {
 }
 
 function widgetEventUrl() {
+    var origin = widgetHostOrigin()
     var host = ''
     try { host = (config && config.hostserver) || '' } catch (e) { host = '' }
-    if (!host) return ''
-    // hostserver looks like https://server:8000/demo
-    return host.replace(/\/$/, '') + '/widget/event/'
+    if (host) {
+        return String(host).replace(/\/$/, '') + '/widget/event/'
+    }
+    if (!origin) return ''
+    return origin + '/widget/event/'
 }
 
 function widgetFlushMetrics(metrics) {
@@ -456,7 +658,6 @@ function widgetFlushMetrics(metrics) {
             try { localStorage.removeItem(WIDGET_QUEUE_KEY) } catch (e) { /* quota */ }
         },
         error: function () {
-            // keep the events for the next attempt
             widgetMetricQueue = events.concat(widgetMetricQueue)
             try {
                 localStorage.setItem(WIDGET_QUEUE_KEY, JSON.stringify(widgetMetricQueue))
@@ -496,14 +697,31 @@ function widgetStartMetrics() {
     }, WIDGET_PLAYER_INTERVAL)
 }
 
+function widgetAllDiagnostics() {
+    var out = {}
+    Object.keys(widgetSlotRegistry).forEach(function (slotid) {
+        out[slotid] = widgetDiagnostics(slotid)
+    })
+    return out
+}
+
+if (typeof window !== 'undefined') {
+    window.widgetDiagnostics = widgetDiagnostics
+    window.widgetAllDiagnostics = widgetAllDiagnostics
+}
+
 if (typeof module !== 'undefined' && module && module.exports) {
-    // exported for the unit tests, the player itself uses the globals
     module.exports = {
         widgetSlotActive: widgetSlotActive,
         widgetSlotItems: widgetSlotItems,
         widgetScheduleOf: widgetScheduleOf,
         widgetMinutes: widgetMinutes,
         widgetSummarise: widgetSummarise,
-        widgetEscape: widgetEscape
+        widgetEscape: widgetEscape,
+        widgetAbsoluteUrl: widgetAbsoluteUrl,
+        widgetHostOrigin: widgetHostOrigin,
+        widgetDiagnostics: widgetDiagnostics,
+        WidgetSlotInstance: WidgetSlotInstance,
+        WIDGET_CONTRACT_VERSION: WIDGET_CONTRACT_VERSION
     }
 }

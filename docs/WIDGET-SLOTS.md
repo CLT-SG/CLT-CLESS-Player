@@ -15,27 +15,33 @@ same loop:
 ```xml
 <widget id="7" name="Corner" top="0" left="0" width="480" height="320" layer="2"
         rotation="0" enabled="Y" transparent="Y" bgcolor="#000000" interactive="N"
-        scheduled="Y" active="Y" days="0,1,2,3,4" starttime="09:00" endtime="17:00">
-  <item id="12" widget="3" name="Lobby Weather" renderer="weather" duration="60"
-        enabled="Y" refresh="600" transport="polling" cache="900" offline="Y"
+        scheduled="Y" active="Y" days="0,1,2,3,4" starttime="09:00" endtime="17:00"
+        contract="1" layout="4">
+  <item id="12" widget="3" name="Lobby Weather" type="live-weather" renderer="weather"
+        duration="60" enabled="Y" refresh="600" transport="polling" cache="900"
+        offline="Y" path="/demo/widget/3/preview" data_path="/demo/widget/3/data"
         data="http://server:8000/demo/widget/3/data"
         stream="http://server:8000/demo/widget/3/stream"
         url="http://server:8000/demo/widget/3/preview"/>
 </widget>
 ```
 
-`src/assets/js/slot-widget.js` implements `widgetFunc(slot, slotid)`.
+`src/assets/js/slot-widget.js` implements a modular `WidgetSlotInstance` lifecycle
+and exposes `widgetFunc(slot, slotid)` for `layoutxml.js`.
 
 ## Behaviour
 
 | Concern | Implementation |
 | --- | --- |
-| Rendering | one `<webview partition="persist:widgets">` per slot; the src is swapped on rotation |
+| Rendering | one `<webview partition="persist:widgets">` per slot on Electron; Capacitor/mobile uses an `<iframe>`. The first item URL is set at creation time (same pattern as HTML slots) |
+| URL resolution | relative `path` / `data_path` are preferred; absolute URLs are rewritten to `config.hostserver` so preview-host mismatches cannot blank the slot |
 | Rotation | `setTimeout` per item using its `duration`; a single-item slot never swaps |
-| Scheduling | `active` from the server is a hint only — the player re-evaluates `days` / `starttime` / `endtime` every 20 s, so a screen that was offline at the change-over still switches on time. Windows crossing midnight (`22:00 → 06:00`) are supported |
-| Data refresh | the published page refreshes itself (polling, SSE, WebSocket or MQTT, as configured on the widget). The player additionally mirrors `data` into `localStorage` for the offline panel and to measure data source latency |
-| Offline | if the widget page cannot be loaded, the player shows the widget name plus the last cached payload and retries with an exponential backoff (5 s → 2 min) |
-| Analytics | `view`, `render` (with render time), `refresh_ok` / `refresh_fail` (with latency) and `error` events are batched and POSTed to `/widget/event/` every 30 s, together with player uptime, memory and CPU every 60 s. The queue survives a restart, so an offline screen reports once it is back |
+| Scheduling | `active` from the server is a hint only — the player re-evaluates `days` / `starttime` / `endtime` (also accepting legacy `timestart` / `timeend`) every 20 s. Windows crossing midnight (`22:00 → 06:00`) are supported |
+| Data refresh | the published page refreshes itself (polling, SSE, WebSocket or MQTT). The player mirrors `data` into `localStorage` for offline fallback and latency metrics, without overlapping requests |
+| Offline | if the widget page cannot be loaded, the player shows the widget name plus the last cached payload and retries with exponential backoff (5 s → 2 min) |
+| Analytics | `view`, `render`, `refresh_ok` / `refresh_fail` and `error` events are batched to `/widget/event/` every 30 s with player metrics every 60 s |
+| Diagnostics | `widgetDiagnostics(slotId)` / `widgetAllDiagnostics()` expose phase, widget id/type, last render, last error |
+| Isolation | a failed widget never stops other slots; `widgetStopAll()` destroys timers and clears views on layout change |
 | Rotation angle | the slot `rotation` attribute is applied as a CSS transform on the container |
 
 ## Keeping the display alive

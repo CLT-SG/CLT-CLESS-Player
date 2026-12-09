@@ -1,5 +1,5 @@
 /**
- * Widget slot parsing and scheduling tests.
+ * Widget slot parsing, scheduling, URL rewriting and contract tests.
  *
  * Run with: npm test
  */
@@ -24,6 +24,9 @@ test('items are read from the widget element', () => {
         {
             id: '1', widget: '3', name: 'Weather', renderer: 'weather', duration: '45',
             refresh: '600', enabled: 'Y', offline: 'Y',
+            template: 'live-weather', type: 'live-weather',
+            path: '/demo/widget/3/preview',
+            data_path: '/demo/widget/3/data',
             url: 'http://server:8000/demo/widget/3/preview',
             data: 'http://server:8000/demo/widget/3/data'
         },
@@ -32,9 +35,12 @@ test('items are read from the widget element', () => {
 
     assert.strictEqual(items.length, 1)
     assert.strictEqual(items[0].name, 'Weather')
+    assert.strictEqual(items[0].type, 'live-weather')
     assert.strictEqual(items[0].duration, 45000)
     assert.strictEqual(items[0].refresh, 600)
-    assert.strictEqual(items[0].dataUrl, 'http://server:8000/demo/widget/3/data')
+    assert.strictEqual(items[0].path, '/demo/widget/3/preview')
+    assert.ok(items[0].url.indexOf('/demo/widget/3/preview') !== -1)
+    assert.ok(items[0].dataUrl.indexOf('/demo/widget/3/data') !== -1)
 })
 
 test('an item url may be the element text instead of an attribute', () => {
@@ -43,11 +49,35 @@ test('an item url may be the element text instead of an attribute', () => {
         attributes: {},
         elements: [{
             name: 'item',
-            attributes: { widget: '3' },
+            attributes: { widget: '3', path: '/demo/widget/3/preview' },
             elements: [{ type: 'text', text: 'http://server:8000/demo/widget/3/preview' }]
         }]
     })
-    assert.strictEqual(items[0].url, 'http://server:8000/demo/widget/3/preview')
+    assert.ok(items[0].url.indexOf('/demo/widget/3/preview') !== -1)
+})
+
+test('absolute widget urls are rewritten to the player host origin when available', () => {
+    // Simulate config.hostserver the way the player exposes it.
+    global.config = { hostserver: 'http://192.168.1.50:8000/demo' }
+    try {
+        assert.strictEqual(
+            widget.widgetAbsoluteUrl(
+                'http://wrong-host:8000/demo/widget/3/preview',
+                '/demo/widget/3/preview'
+            ),
+            'http://192.168.1.50:8000/demo/widget/3/preview'
+        )
+        assert.strictEqual(
+            widget.widgetAbsoluteUrl('http://wrong-host:8000/demo/widget/3/preview'),
+            'http://192.168.1.50:8000/demo/widget/3/preview'
+        )
+        assert.strictEqual(
+            widget.widgetAbsoluteUrl('/demo/widget/3/preview'),
+            'http://192.168.1.50:8000/demo/widget/3/preview'
+        )
+    } finally {
+        delete global.config
+    }
 })
 
 test('an unscheduled slot is always active', () => {
@@ -64,6 +94,16 @@ test('weekdays and the daily window are honoured', () => {
     assert.strictEqual(widget.widgetSlotActive(schedule, new Date('2026-01-12T18:00:00')), false)
     // 2026-01-17 is a Saturday
     assert.strictEqual(widget.widgetSlotActive(schedule, new Date('2026-01-17T10:00:00')), false)
+})
+
+test('legacy timestart/timeend attributes are accepted', () => {
+    const schedule = widget.widgetScheduleOf({
+        scheduled: 'Y', timestart: '09:00', timeend: '17:00'
+    })
+    assert.strictEqual(schedule.starttime, '09:00')
+    assert.strictEqual(schedule.endtime, '17:00')
+    assert.strictEqual(widget.widgetSlotActive(schedule, new Date('2026-01-12T10:00:00')), true)
+    assert.strictEqual(widget.widgetSlotActive(schedule, new Date('2026-01-12T18:00:00')), false)
 })
 
 test('a window crossing midnight stays active overnight', () => {
@@ -93,4 +133,29 @@ test('a malformed time is ignored instead of hiding the slot', () => {
     assert.strictEqual(widget.widgetMinutes('bad'), null)
     const schedule = widget.widgetScheduleOf({ scheduled: 'Y', starttime: 'bad', endtime: 'bad' })
     assert.strictEqual(widget.widgetSlotActive(schedule, new Date('2026-01-12T12:00:00')), true)
+})
+
+test('contract version is exported for diagnostics', () => {
+    assert.strictEqual(widget.WIDGET_CONTRACT_VERSION, '1')
+})
+
+test('multiple items keep independent configuration', () => {
+    const items = widget.widgetSlotItems(slot({ layout: '9' }, [
+        {
+            id: '1', widget: '3', name: 'Weather A', type: 'live-weather', renderer: 'weather',
+            duration: '30', enabled: 'Y', path: '/demo/widget/3/preview',
+            url: 'http://server/demo/widget/3/preview'
+        },
+        {
+            id: '2', widget: '5', name: 'Weather B', type: 'live-weather', renderer: 'weather',
+            duration: '45', enabled: 'Y', path: '/demo/widget/5/preview',
+            url: 'http://server/demo/widget/5/preview', refresh: '120'
+        }
+    ]))
+    assert.strictEqual(items.length, 2)
+    assert.strictEqual(items[0].widget, '3')
+    assert.strictEqual(items[1].widget, '5')
+    assert.strictEqual(items[0].duration, 30000)
+    assert.strictEqual(items[1].duration, 45000)
+    assert.strictEqual(items[1].refresh, 120)
 })

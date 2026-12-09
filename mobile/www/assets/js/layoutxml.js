@@ -34,6 +34,7 @@ function updatelayout(result2) {
         // CRITICAL FIX: Dispose all video players before removing DOM elements
         // This prevents audio from previous videos continuing to play
         disposeAllVideoPlayers();
+        if (typeof widgetStopAll === 'function') widgetStopAll()
         
         $('.main-slot').not(".mslot-table").remove()
         log.warn('Player info : Layout content updated')
@@ -95,6 +96,8 @@ function updatelayout(result2) {
 
 //generate xml file from cless server
 function getLayoutXML(result2) {
+    // the previous layout's widget slots are about to be removed from the dom
+    if (typeof widgetStopAll === 'function') widgetStopAll()
     //reset pagination table when playing loop
     if (isLoopLyt) {
         // Do NOT reset pagerow here - it's managed by individual table renders
@@ -450,6 +453,18 @@ function getLayoutXML(result2) {
                         htmlFunc(slotitem, slotid)
                     } catch (error) {
                         console.error('[LayoutXML] Error in htmlFunc for slot:', slotid, 'Error:', error.message, error.stack);
+                    }
+                } //widget slot
+                else if (slot['name'] == 'widget') {
+                    try {
+                        console.log('[LayoutXML] WIDGET slot detected - slotid:', slotid);
+                        if (typeof widgetFunc === 'function') {
+                            widgetFunc(slot, slotid)
+                        } else {
+                            console.error('[LayoutXML] widgetFunc is not available for slot:', slotid);
+                        }
+                    } catch (error) {
+                        console.error('[LayoutXML] Error in widgetFunc for slot:', slotid, 'Error:', error.message, error.stack);
                     }
                 } //table slot
                 else if (slot['name'] == 'table') {
