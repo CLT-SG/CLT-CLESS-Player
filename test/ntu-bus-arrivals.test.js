@@ -1,0 +1,130 @@
+/**
+ * Unit checks for NTU Bus Arrivals player module.
+ * Run: node --test test/ntu-bus-arrivals.test.js
+ */
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+function loadModule(extra = {}) {
+    const code = fs.readFileSync(
+        path.join(__dirname, '..', 'src', 'assets', 'js', 'ntu-bus-arrivals.js'),
+        'utf8'
+    );
+    const store = new Map();
+    const sandbox = {
+        window: {},
+        console,
+        setTimeout,
+        clearTimeout,
+        Date,
+        JSON,
+        Math,
+        Promise,
+        Map,
+        encodeURIComponent,
+        String,
+        Number,
+        Boolean,
+        Array,
+        Object,
+        Error,
+        localStorage: {
+            getItem: (k) => (store.has(k) ? store.get(k) : null),
+            setItem: (k, v) => store.set(k, String(v)),
+            removeItem: (k) => store.delete(k)
+        },
+        updateTextSlotContent: (...args) => {
+            sandbox._updates.push(args);
+            return true;
+        },
+        fetch: async () => ({ ok: false, status: 500, json: async () => ({}) }),
+        config: { hostserver: 'https://cless.example/demo/' },
+        ...extra
+    };
+    if (extra.config) sandbox.config = { ...sandbox.config, ...extra.config };
+    sandbox.window = sandbox;
+    sandbox._updates = [];
+    sandbox._store = store;
+    vm.runInNewContext(code, sandbox, { filename: 'ntu-bus-arrivals.js' });
+    return sandbox;
+}
+
+describe('NtuBusArrivalsPlayer', () => {
+    it('exports player API', () => {
+        const s = loadModule();
+        assert.ok(s.NtuBusArrivalsPlayer);
+        assert.equal(typeof s.NtuBusArrivalsPlayer.onLayoutRendered, 'function');
+        assert.equal(s.NtuBusArrivalsPlayer.DATA_SOURCE, 'ntu_bus_arrivals');
+    });
+
+    it('extracts config from layout object', () => {
+        const s = loadModule();
+        const cfg = s.NtuBusArrivalsPlayer._extractConfig({
+            ntu_bus_arrivals: {
+                enabled: true,
+                layout_id: '12',
+                stop_code: 'Hall 6',
+                slots: [{ slot_id: '45', slot_name: 'BusBoard', data_source: 'ntu_bus_arrivals' }]
+            }
+        });
+        assert.equal(cfg.enabled, true);
+        assert.equal(cfg.layout_id, '12');
+        assert.equal(cfg.slots.length, 1);
+    });
+
+    it('composes offline/stale messages without claiming live', () => {
+        const s = loadModule();
+        const result = s.NtuBusArrivalsPlayer._composeSlotText(
+            {
+                slot_id: '1',
+                slot_name: 'BusBoard',
+                stale_message: 'Arrival data may be outdated',
+                offline_message: 'Unable to refresh arrivals'
+            },
+            {
+                ok: true,
+                data_state: 'stale',
+                slots: [{ slot_id: '1', rendered_text: 'NORTH SPINE\nBLUE 2 min', data_state: 'stale' }]
+            },
+            'stale'
+        );
+        assert.equal(typeof result.text, 'string');
+        assert.match(result.text, /NORTH SPINE/);
+        assert.match(result.text, /outdated|Stale|stale/i);
+        assert.notEqual(result.state, 'live');
+    });
+
+    it('builds poll URL from hostserver origin', () => {
+        const s = loadModule({ hostserver: 'https://cless.example/demo/' });
+        const url = s.NtuBusArrivalsPlayer._buildPollUrl('21');
+        assert.match(url, /\/api\/ntu-bus-arrivals\/player\/layout\/21\/?/);
+    });
+
+    it('caches and reloads last snapshot', () => {
+        const s = loadModule();
+        const payload = {
+            ok: true,
+            data_state: 'live',
+            retrieved_at: '2026-12-14T02:00:00Z',
+            slots: [{ slot_id: '1', rendered_text: 'Hello', data_state: 'live' }]
+        };
+        s.localStorage.setItem('ntu-bus-arrivals-9', JSON.stringify({ layout_id: '9', payload, saved_at: Date.now() }));
+        const cached = s.NtuBusArrivalsPlayer._loadCache('9');
+        assert.equal(cached.payload.slots[0].rendered_text, 'Hello');
+    });
+
+    it('onLayoutRendered is safe when config missing', () => {
+        const s = loadModule();
+        const result = s.NtuBusArrivalsPlayer.onLayoutRendered({ id: '1', name: 'Plain' });
+        assert.equal(result.active, false);
+    });
+
+    it('isolates failures from layout hook', () => {
+        const s = loadModule();
+        const result = s.NtuBusArrivalsPlayer.onLayoutRendered(null);
+        assert.equal(result.active, false);
+    });
+});
