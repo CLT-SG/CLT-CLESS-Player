@@ -2646,7 +2646,7 @@ function updateTextSlotContent(id, slottype, text, layoutIdToSave, options) {
     try {
         if (slottype == 'text') {
             console.log('=== RENDERER PROCESS: Updating text slot:', id);
-            $('#slot-' + id).html('<div id="text-' + id + '" class="text-slot">' + text + '</div>')
+            $('#slot-' + id).html('<div id="text-' + id + '" class="text-slot"><span class="text-slot-inner">' + text + '</span></div>')
         }
         if (slottype == 'ticker') {
             console.log('=== RENDERER PROCESS: Updating ticker slot:', id, 'Text length:', text.length);

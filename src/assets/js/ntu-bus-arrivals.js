@@ -741,7 +741,7 @@
         if (typeof $ === 'function') {
             var $el = $('#slot-' + numericId);
             if (slotType === 'text') {
-                $el.html('<div id="text-' + numericId + '" class="text-slot">' + markup + '</div>');
+                $el.html('<div id="text-' + numericId + '" class="text-slot"><span class="text-slot-inner">' + markup + '</span></div>');
             } else {
                 $el.text(markup);
             }
