@@ -321,16 +321,46 @@
         return '';
     }
 
-    function buildPollUrl(layoutId) {
-        var origin = getHostServerOrigin();
-        if (!origin || !layoutId) return '';
-        var url = origin + '/api/ntu-bus-arrivals/player/layout/' + encodeURIComponent(String(layoutId)) + '/';
+    function withCorsProxy(url) {
         try {
             if (typeof config !== 'undefined' && config && config.corsproxy == 'Y') {
-                url = 'https://corsproxy.io/?url=' + encodeURIComponent(url);
+                return 'https://corsproxy.io/?url=' + encodeURIComponent(url);
             }
         } catch (e) { /* ignore */ }
         return url;
+    }
+
+    function buildPollUrl(layoutId) {
+        var origin = getHostServerOrigin();
+        if (!origin || !layoutId) return '';
+        return withCorsProxy(
+            origin + '/api/ntu-bus-arrivals/player/layout/' + encodeURIComponent(String(layoutId)) + '/'
+        );
+    }
+
+    function buildConfigUrl(layoutId) {
+        var origin = getHostServerOrigin();
+        if (!origin || !layoutId) return '';
+        return withCorsProxy(
+            origin + '/api/ntu-bus-arrivals/player/layout/' +
+            encodeURIComponent(String(layoutId)) + '/config/'
+        );
+    }
+
+    /**
+     * Ask CLESS-Server whether this layout has an NTU assignment.
+     * Used when published layout XML has no embedded ntu_bus_arrivals block yet.
+     */
+    function fetchRemoteConfig(layoutId) {
+        var url = buildConfigUrl(layoutId);
+        if (!url) return Promise.resolve(null);
+        return httpGetJson(url, REQUEST_TIMEOUT_MS).then(function (body) {
+            if (!body || typeof body !== 'object' || body.ok === false) return null;
+            return unwrapConfig(body) || unwrapConfig(body.ntu_bus_arrivals) || body.ntu_bus_arrivals || null;
+        }).catch(function (err) {
+            log('info', 'no remote NTU config for layout ' + layoutId, err && err.message);
+            return null;
+        });
     }
 
     function httpGetJson(url, timeoutMs) {
@@ -880,19 +910,52 @@
         return sess;
     }
 
+    function activateConfig(cfg, meta, options, source) {
+        if (!cfg || !cfg.enabled) {
+            stop(cfg ? 'disabled' : 'layout-without-ntu');
+            return { active: false, reason: !cfg ? 'NO_CONFIG' : 'DISABLED', source: source || null };
+        }
+        if (!cfg.layout_id) {
+            stop('layout-id-missing');
+            return { active: false, reason: 'LAYOUT_ID_MISSING', source: source || null };
+        }
+        start(cfg, meta, options);
+        return {
+            active: true,
+            layout_id: cfg.layout_id,
+            slots: cfg.slots.length,
+            source: source || 'layout'
+        };
+    }
+
     /**
      * Called by getLayoutXML() after a layout's slots are in the DOM.
+     * Prefers embedded layout config; falls back to the Server config API so
+     * assignments still work before/without republishing layout XML.
      */
     function onLayoutRendered(layoutJson, options) {
         try {
             var meta = getLayoutMeta(layoutJson);
             var cfg = extractConfig(layoutJson, meta);
-            if (!cfg || !cfg.enabled || !cfg.layout_id) {
-                stop(cfg ? 'disabled' : 'layout-without-ntu');
-                return { active: false, reason: !cfg ? 'NO_CONFIG' : (!cfg.enabled ? 'DISABLED' : 'LAYOUT_ID_MISSING') };
+            if (cfg) {
+                return activateConfig(cfg, meta, options, 'layout');
             }
-            start(cfg, meta, options);
-            return { active: true, layout_id: cfg.layout_id, slots: cfg.slots.length };
+            if (!meta.layoutId) {
+                stop('layout-without-ntu');
+                return { active: false, reason: 'NO_CONFIG' };
+            }
+            return fetchRemoteConfig(meta.layoutId).then(function (remote) {
+                if (!remote) {
+                    stop('layout-without-ntu');
+                    return { active: false, reason: 'NO_CONFIG', source: 'config_api' };
+                }
+                var normalized = extractConfig({ ntu_bus_arrivals: remote }, meta);
+                return activateConfig(normalized, meta, options, 'config_api');
+            }).catch(function (err) {
+                log('warn', 'config API fallback failed', err && err.message);
+                stop('layout-without-ntu');
+                return { active: false, reason: 'NO_CONFIG', source: 'config_api' };
+            });
         } catch (err) {
             log('warn', 'layout hook failed', err && err.message);
             try { stop('error'); } catch (e) { /* ignore */ }
@@ -923,6 +986,7 @@
         _composeSlotText: composeSlotText,
         _toSlotMarkup: toSlotMarkup,
         _buildPollUrl: buildPollUrl,
+        _buildConfigUrl: buildConfigUrl,
         _loadCache: loadCache,
         _pollOnce: function () { return session ? pollOnce(session) : Promise.resolve(null); }
     };

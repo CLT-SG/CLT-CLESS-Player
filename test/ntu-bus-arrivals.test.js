@@ -116,15 +116,78 @@ describe('NtuBusArrivalsPlayer', () => {
         assert.equal(cached.payload.slots[0].rendered_text, 'Hello');
     });
 
-    it('onLayoutRendered is safe when config missing', () => {
-        const s = loadModule();
-        const result = s.NtuBusArrivalsPlayer.onLayoutRendered({ id: '1', name: 'Plain' });
+    it('onLayoutRendered is safe when config missing', async () => {
+        const s = loadModule({
+            fetch: async () => ({
+                ok: false,
+                status: 404,
+                json: async () => ({ ok: false, error_code: 'NO_CONFIG' })
+            })
+        });
+        const result = await Promise.resolve(
+            s.NtuBusArrivalsPlayer.onLayoutRendered({
+                elements: [{ attributes: { id: '1', layout: 'Plain' }, elements: [] }]
+            })
+        );
         assert.equal(result.active, false);
+        assert.equal(result.reason, 'NO_CONFIG');
     });
 
     it('isolates failures from layout hook', () => {
         const s = loadModule();
         const result = s.NtuBusArrivalsPlayer.onLayoutRendered(null);
         assert.equal(result.active, false);
+    });
+
+    it('falls back to config API when layout XML has no ntu_bus_arrivals', async () => {
+        const s = loadModule({
+            fetch: async (url) => {
+                assert.match(String(url), /\/config\/?/);
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        ok: true,
+                        ntu_bus_arrivals: {
+                            enabled: true,
+                            layout_id: '21',
+                            stop_code: 'Hall 6',
+                            refresh_interval_seconds: 30,
+                            slots: [{
+                                slot_id: '45',
+                                slot_name: 'BusBoard',
+                                data_source: 'ntu_bus_arrivals'
+                            }]
+                        }
+                    })
+                };
+            }
+        });
+        const result = await Promise.resolve(
+            s.NtuBusArrivalsPlayer.onLayoutRendered({
+                elements: [{
+                    attributes: { id: '21', layout: 'Bus' },
+                    elements: [{
+                        elements: [{
+                            elements: [{
+                                name: 'text',
+                                attributes: { id: '45', name: 'BusBoard', enabled: 'Y' }
+                            }]
+                        }]
+                    }]
+                }]
+            })
+        );
+        assert.equal(result.active, true);
+        assert.equal(result.layout_id, '21');
+        assert.equal(result.source, 'config_api');
+        assert.equal(result.slots, 1);
+        s.NtuBusArrivalsPlayer.stop('test');
+    });
+
+    it('builds config URL from hostserver origin', () => {
+        const s = loadModule({ hostserver: 'https://cless.example/demo/' });
+        const url = s.NtuBusArrivalsPlayer._buildConfigUrl('21');
+        assert.match(url, /\/api\/ntu-bus-arrivals\/player\/layout\/21\/config\/?/);
     });
 });

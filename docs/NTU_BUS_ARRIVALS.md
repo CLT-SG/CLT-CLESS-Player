@@ -38,6 +38,14 @@ Published layouts may include:
 
 `NtuBusArrivalsPlayer.onLayoutRendered()` is invoked at the end of `getLayoutXML()`.
 
+If the published layout has no embedded `ntu_bus_arrivals` block, the player asks:
+
+```http
+GET {hostserver origin}/api/ntu-bus-arrivals/player/layout/{layout_id}/config/
+```
+
+Templates like `{{ next_arrival }}` belong on the Server layout assignment form, not in the layout editor text content. Layout text is only a static placeholder until the player overwrites it with `rendered_text`.
+
 ## Offline / stale
 
 - Last successful payload is stored in `localStorage` under `ntu-bus-arrivals-<layout_id>`
