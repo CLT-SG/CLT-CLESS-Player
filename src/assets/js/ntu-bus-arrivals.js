@@ -4,7 +4,8 @@
  * The Player never talks to NTU / Omnibus. CLESS-Server owns collection and
  * template rendering; the Player only polls:
  *
- *   GET {hostserver origin}/api/ntu-bus-arrivals/player/layout/{layout_id}/
+ *   GET {hostserver}/api/ntu-bus-arrivals/player/layout/{layout_id}/
+ *   (hostserver already includes the Server URL_PREFIX, e.g. …/demo)
  *   -> { ok, data_state, retrieved_at, stop, slots: [{ slot_id, slot_name,
  *        rendered_text, data_state }], raw }
  *
@@ -38,7 +39,18 @@
         no_arrival_message: 'No buses expected',
         stale_message: 'Arrival data may be outdated',
         offline_message: 'Unable to refresh arrivals',
+        not_operating_message: 'Service not operating',
         unavailable_message: ''
+    };
+
+    var DEFAULT_DISPLAY_TEXT = {
+        arriving_label: 'Arriving',
+        minutes_format: '{n} min',
+        empty_eta_label: '—',
+        no_arrival_message: DEFAULT_MESSAGES.no_arrival_message,
+        stale_message: DEFAULT_MESSAGES.stale_message,
+        offline_message: DEFAULT_MESSAGES.offline_message,
+        not_operating_message: DEFAULT_MESSAGES.not_operating_message
     };
 
     var STATE_LABELS = {
@@ -261,15 +273,38 @@
         return out;
     }
 
+    function resolveDisplayText(raw) {
+        raw = raw || {};
+        var src = (raw.display_text && typeof raw.display_text === 'object') ? raw.display_text : {};
+        var out = {};
+        Object.keys(DEFAULT_DISPLAY_TEXT).forEach(function (key) {
+            var v = src[key];
+            if (v == null || v === '') v = raw[key];
+            out[key] = (v == null || v === '') ? DEFAULT_DISPLAY_TEXT[key] : String(v);
+            if (key === 'minutes_format' && out[key].indexOf('{n}') === -1) {
+                out[key] = DEFAULT_DISPLAY_TEXT.minutes_format;
+            }
+        });
+        return out;
+    }
+
     function slotDefaults(raw) {
         raw = raw || {};
+        var display = resolveDisplayText(raw);
         var d = {
             stop_code: raw.stop_code || '',
             stop_name: raw.stop_name || '',
-            routes: toList(raw.routes)
+            routes: toList(raw.routes),
+            display_text: display
         };
         Object.keys(DEFAULT_MESSAGES).forEach(function (key) {
-            d[key] = raw[key] != null && raw[key] !== '' ? String(raw[key]) : DEFAULT_MESSAGES[key];
+            if (raw[key] != null && raw[key] !== '') {
+                d[key] = String(raw[key]);
+            } else if (display[key]) {
+                d[key] = display[key];
+            } else {
+                d[key] = DEFAULT_MESSAGES[key];
+            }
         });
         return d;
     }
@@ -298,6 +333,7 @@
             routes: defaults.routes,
             refresh_interval_seconds: clampRefresh(raw.refresh_interval_seconds),
             stale_after_seconds: Number(raw.stale_after_seconds) > 0 ? Number(raw.stale_after_seconds) : 0,
+            display_text: defaults.display_text,
             defaults: defaults,
             slots: slots
         };
@@ -307,30 +343,59 @@
     // Server access + cache
     // ---------------------------------------------------------------------
 
-    function getHostServerOrigin() {
+    /**
+     * Full CLESS-Server base including URL_PREFIX (e.g. https://host/demo).
+     * Do not strip the path — NTU APIs are mounted under that prefix.
+     */
+    function getHostServerBase() {
         try {
             if (typeof config !== 'undefined' && config && config.hostserver) {
-                var raw = String(config.hostserver);
-                var parts = raw.split('/');
-                if (parts.length >= 3 && parts[0].indexOf(':') !== -1) {
-                    return parts[0] + '//' + parts[2];
-                }
-                return raw.replace(/\/+$/, '');
+                return String(config.hostserver).replace(/\/+$/, '');
             }
         } catch (e) { /* ignore */ }
         return '';
     }
 
-    function buildPollUrl(layoutId) {
-        var origin = getHostServerOrigin();
-        if (!origin || !layoutId) return '';
-        var url = origin + '/api/ntu-bus-arrivals/player/layout/' + encodeURIComponent(String(layoutId)) + '/';
+    function withCorsProxy(url) {
         try {
             if (typeof config !== 'undefined' && config && config.corsproxy == 'Y') {
-                url = 'https://corsproxy.io/?url=' + encodeURIComponent(url);
+                return 'https://corsproxy.io/?url=' + encodeURIComponent(url);
             }
         } catch (e) { /* ignore */ }
         return url;
+    }
+
+    function buildPollUrl(layoutId) {
+        var base = getHostServerBase();
+        if (!base || !layoutId) return '';
+        return withCorsProxy(
+            base + '/api/ntu-bus-arrivals/player/layout/' + encodeURIComponent(String(layoutId)) + '/'
+        );
+    }
+
+    function buildConfigUrl(layoutId) {
+        var base = getHostServerBase();
+        if (!base || !layoutId) return '';
+        return withCorsProxy(
+            base + '/api/ntu-bus-arrivals/player/layout/' +
+            encodeURIComponent(String(layoutId)) + '/config/'
+        );
+    }
+
+    /**
+     * Ask CLESS-Server whether this layout has an NTU assignment.
+     * Used when published layout XML has no embedded ntu_bus_arrivals block yet.
+     */
+    function fetchRemoteConfig(layoutId) {
+        var url = buildConfigUrl(layoutId);
+        if (!url) return Promise.resolve(null);
+        return httpGetJson(url, REQUEST_TIMEOUT_MS).then(function (body) {
+            if (!body || typeof body !== 'object' || body.ok === false) return null;
+            return unwrapConfig(body) || unwrapConfig(body.ntu_bus_arrivals) || body.ntu_bus_arrivals || null;
+        }).catch(function (err) {
+            log('info', 'no remote NTU config for layout ' + layoutId, err && err.message);
+            return null;
+        });
     }
 
     function httpGetJson(url, timeoutMs) {
@@ -362,11 +427,20 @@
                         cache: 'no-store',
                         signal: controller ? controller.signal : undefined
                     }).then(function (res) {
-                        if (!res || !res.ok) {
-                            finish(new Error('HTTP_' + (res ? res.status : 'ERROR')));
+                        if (!res) {
+                            finish(new Error('HTTP_ERROR'));
                             return null;
                         }
-                        return res.json().then(function (body) { finish(null, body); });
+                        return res.json().then(function (body) {
+                            if (!res.ok) {
+                                var code = body && (body.error_code || body.error) || ('HTTP_' + res.status);
+                                finish(new Error(String(code)));
+                                return;
+                            }
+                            finish(null, body);
+                        }).catch(function () {
+                            finish(new Error('HTTP_' + res.status));
+                        });
                     }).catch(function (err) {
                         finish(err || new Error('NTU_REQUEST_FAILED'));
                     });
@@ -441,14 +515,34 @@
         return String(text == null ? '' : text).replace(/\r\n?/g, '\n').replace(/\\n/g, '\n');
     }
 
+    function currentDisplayText() {
+        try {
+            if (session && session.config && session.config.display_text) {
+                return session.config.display_text;
+            }
+            if (session && session.config && session.config.defaults && session.config.defaults.display_text) {
+                return session.config.defaults.display_text;
+            }
+        } catch (e) { /* ignore */ }
+        return DEFAULT_DISPLAY_TEXT;
+    }
+
     function formatArrival(value) {
-        if (value == null || value === '') return '';
-        if (typeof value === 'string' || typeof value === 'number') return String(value);
+        var labels = currentDisplayText();
+        if (value == null || value === '') return labels.empty_eta_label || '';
+        if (typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(String(value).trim()))) {
+            var mins = parseInt(value, 10);
+            if (isNaN(mins)) return String(value);
+            if (mins <= 0) return labels.arriving_label || DEFAULT_DISPLAY_TEXT.arriving_label;
+            var fmt = labels.minutes_format || DEFAULT_DISPLAY_TEXT.minutes_format;
+            return String(fmt).split('{n}').join(String(mins));
+        }
+        if (typeof value === 'string') return String(value);
         if (typeof value === 'object') {
             if (value.text) return String(value.text);
             if (value.display) return String(value.display);
             if (value.eta) return String(value.eta);
-            if (value.minutes != null) return value.minutes + ' min';
+            if (value.minutes != null) return formatArrival(value.minutes);
             if (value.arrival_time) return String(value.arrival_time);
         }
         return '';
@@ -487,9 +581,10 @@
     }
 
     function messageForState(state, slot) {
+        // Never treat "cached" as stale — cached data is still usable.
         if (state === 'offline') return slot.offline_message;
-        if (state === 'stale' || state === 'cached') return slot.stale_message;
         if (state === 'unavailable') return slot.unavailable_message || slot.offline_message;
+        // Stale banners are not auto-appended onto every slot (see composeSlotText).
         return '';
     }
 
@@ -531,17 +626,70 @@
         var payloadSlot = findPayloadSlot(payload, slot, onlySlot);
         var serverState = String((payloadSlot && payloadSlot.data_state) || payload.data_state || 'live').toLowerCase();
         var state = displayOverride || serverState;
-        var hasRendered = payloadSlot && typeof payloadSlot.rendered_text === 'string' &&
-            payloadSlot.rendered_text.trim() !== '';
-        var text = hasRendered ? normalizeNewlines(payloadSlot.rendered_text) : fallbackTextFromRaw(payload, slot);
+        // Honor server rendered_text even when empty (e.g. no previous stop at
+        // route start). Falling back to raw board text produced junk like
+        // "Bus Next Bus: - Following Bus: -" for {{next_stop_name}} slots.
+        var hasRendered = payloadSlot && typeof payloadSlot.rendered_text === 'string';
+        var text = hasRendered
+            ? normalizeNewlines(payloadSlot.rendered_text)
+            : fallbackTextFromRaw(payload, slot);
+        var style = {};
+        if (payloadSlot && payloadSlot.style && typeof payloadSlot.style === 'object') {
+            Object.keys(payloadSlot.style).forEach(function (key) {
+                var v = payloadSlot.style[key];
+                if (v != null && String(v).trim() !== '') style[key] = String(v).trim();
+            });
+        }
+        if (payloadSlot && payloadSlot.font_color != null && String(payloadSlot.font_color).trim() !== '') {
+            style.color = String(payloadSlot.font_color).trim();
+        }
+        // Prefer the server's rendered_text as-is. Do not append stale/offline
+        // banners onto stop names / ETAs — that produced text like
+        // "Hall 11 Arrival data may be outdated" on every slot after refresh.
         if (state !== 'live') {
             text = relabelLiveTokens(text, state);
+        }
+        if (!hasRendered && (state === 'offline' || state === 'unavailable')) {
             var message = messageForState(state, slot);
             if (message && text.indexOf(message) === -1) {
-                text = text.replace(/\s+$/, '') + '\n' + message;
+                text = message;
             }
         }
-        return { text: text, state: state, source: hasRendered ? 'rendered_text' : 'raw' };
+        return {
+            text: text,
+            state: state,
+            source: hasRendered ? 'rendered_text' : 'raw',
+            font_color: style.color || '',
+            style: style
+        };
+    }
+
+    var STYLE_PROPS = ['color', 'fontSize', 'textAlign', 'fontWeight', 'fontStyle'];
+
+    function applySlotStyles(numericId, style, sess) {
+        if (typeof $ !== 'function' || !numericId) return;
+        var $el = $('#slot-' + numericId);
+        if (!$el || !$el.length) return;
+        if (!sess.originalStyles) sess.originalStyles = {};
+        if (!sess.originalStyles[numericId]) {
+            var originals = {};
+            STYLE_PROPS.forEach(function (prop) {
+                try {
+                    originals[prop] = $el.css(prop) || '';
+                } catch (e) {
+                    originals[prop] = '';
+                }
+            });
+            sess.originalStyles[numericId] = originals;
+        }
+        var next = style && typeof style === 'object' ? style : {};
+        STYLE_PROPS.forEach(function (prop) {
+            if (next[prop]) {
+                $el.css(prop, next[prop]);
+            } else if (sess.originalStyles[numericId][prop]) {
+                $el.css(prop, sess.originalStyles[numericId][prop]);
+            }
+        });
     }
 
     function toSlotMarkup(text, slotType) {
@@ -603,7 +751,7 @@
         if (typeof $ === 'function') {
             var $el = $('#slot-' + numericId);
             if (slotType === 'text') {
-                $el.html('<div id="text-' + numericId + '" class="text-slot">' + markup + '</div>');
+                $el.html('<div id="text-' + numericId + '" class="text-slot"><span class="text-slot-inner">' + markup + '</span></div>');
             } else {
                 $el.text(markup);
             }
@@ -639,7 +787,12 @@
                 result.data_state = composed.state;
                 result.source = composed.source;
                 result.text = composed.text;
-                var renderKey = target.type + '|' + markup;
+                result.font_color = composed.font_color || '';
+                result.style = composed.style || {};
+                var styleKey = STYLE_PROPS.map(function (p) {
+                    return p + '=' + (result.style[p] || '');
+                }).join(';');
+                var renderKey = target.type + '|' + markup + '|' + styleKey;
                 if (sess.lastRendered[key] === renderKey) {
                     result.ok = true;
                     result.unchanged = true;
@@ -649,6 +802,7 @@
                     result.ok = true;
                     result.rendered_at = new Date(nowMs()).toISOString();
                 }
+                applySlotStyles(target.numericId, result.style, sess);
             } catch (err) {
                 result.ok = false;
                 result.error_code = 'RENDER_FAILED';
@@ -880,19 +1034,52 @@
         return sess;
     }
 
+    function activateConfig(cfg, meta, options, source) {
+        if (!cfg || !cfg.enabled) {
+            stop(cfg ? 'disabled' : 'layout-without-ntu');
+            return { active: false, reason: !cfg ? 'NO_CONFIG' : 'DISABLED', source: source || null };
+        }
+        if (!cfg.layout_id) {
+            stop('layout-id-missing');
+            return { active: false, reason: 'LAYOUT_ID_MISSING', source: source || null };
+        }
+        start(cfg, meta, options);
+        return {
+            active: true,
+            layout_id: cfg.layout_id,
+            slots: cfg.slots.length,
+            source: source || 'layout'
+        };
+    }
+
     /**
      * Called by getLayoutXML() after a layout's slots are in the DOM.
+     * Prefers embedded layout config; falls back to the Server config API so
+     * assignments still work before/without republishing layout XML.
      */
     function onLayoutRendered(layoutJson, options) {
         try {
             var meta = getLayoutMeta(layoutJson);
             var cfg = extractConfig(layoutJson, meta);
-            if (!cfg || !cfg.enabled || !cfg.layout_id) {
-                stop(cfg ? 'disabled' : 'layout-without-ntu');
-                return { active: false, reason: !cfg ? 'NO_CONFIG' : (!cfg.enabled ? 'DISABLED' : 'LAYOUT_ID_MISSING') };
+            if (cfg) {
+                return activateConfig(cfg, meta, options, 'layout');
             }
-            start(cfg, meta, options);
-            return { active: true, layout_id: cfg.layout_id, slots: cfg.slots.length };
+            if (!meta.layoutId) {
+                stop('layout-without-ntu');
+                return { active: false, reason: 'NO_CONFIG' };
+            }
+            return fetchRemoteConfig(meta.layoutId).then(function (remote) {
+                if (!remote) {
+                    stop('layout-without-ntu');
+                    return { active: false, reason: 'NO_CONFIG', source: 'config_api' };
+                }
+                var normalized = extractConfig({ ntu_bus_arrivals: remote }, meta);
+                return activateConfig(normalized, meta, options, 'config_api');
+            }).catch(function (err) {
+                log('warn', 'config API fallback failed', err && err.message);
+                stop('layout-without-ntu');
+                return { active: false, reason: 'NO_CONFIG', source: 'config_api' };
+            });
         } catch (err) {
             log('warn', 'layout hook failed', err && err.message);
             try { stop('error'); } catch (e) { /* ignore */ }
@@ -923,6 +1110,7 @@
         _composeSlotText: composeSlotText,
         _toSlotMarkup: toSlotMarkup,
         _buildPollUrl: buildPollUrl,
+        _buildConfigUrl: buildConfigUrl,
         _loadCache: loadCache,
         _pollOnce: function () { return session ? pollOnce(session) : Promise.resolve(null); }
     };

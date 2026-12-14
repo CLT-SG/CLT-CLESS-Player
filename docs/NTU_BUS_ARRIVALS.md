@@ -7,8 +7,10 @@ Displays NTU shuttle arrival text in existing Text / ticker / fader / scroller s
 CLESS-Server collects Omnibus data and renders templates. The Player polls:
 
 ```http
-GET {hostserver origin}/api/ntu-bus-arrivals/player/layout/{layout_id}/
+GET {hostserver}/api/ntu-bus-arrivals/player/layout/{layout_id}/
 ```
+
+`hostserver` must include the Server `URL_PREFIX` (for example `https://cless5.closed-loop.biz/demo`). The player joins that base with `/api/ntu-bus-arrivals/...` — it does not strip the path down to the host origin.
 
 and applies `slots[].rendered_text` through `updateTextSlotContent()` without reloading the layout.
 
@@ -37,6 +39,14 @@ Published layouts may include:
 ```
 
 `NtuBusArrivalsPlayer.onLayoutRendered()` is invoked at the end of `getLayoutXML()`.
+
+If the published layout has no embedded `ntu_bus_arrivals` block, the player asks:
+
+```http
+GET {hostserver}/api/ntu-bus-arrivals/player/layout/{layout_id}/config/
+```
+
+Templates like `{{ next_arrival }}` belong on the Server layout assignment form, not in the layout editor text content. Layout text is only a static placeholder until the player overwrites it with `rendered_text`.
 
 ## Offline / stale
 

@@ -23,22 +23,39 @@
               fontTextalign = 'right'
           }
 
-          //TICKER VERTICAL ALIGN
-          if (fontValign == 'middle') {
-              fontValign = slot['attributes']['height'] + 'px'
-          } else if (fontValign == 'top') {
-              fontValign = fontSize + 'px'
+          // Vertical align via flex — keep line-height tight so soft-wrapped
+          // lines (and <br>) do not inherit the full slot height as spacing.
+          var alignItems = 'center'
+          if (fontValign == 'top') {
+              alignItems = 'flex-start'
+          } else if (fontValign == 'bottom') {
+              alignItems = 'flex-end'
           }
-          $('#slot-' + index).css({
+          var justifyContent = 'flex-start'
+          if (fontTextalign == 'center') {
+              justifyContent = 'center'
+          } else if (fontTextalign == 'right') {
+              justifyContent = 'flex-end'
+          }
+          var $slot = $('#slot-' + index)
+          $slot.css({
               "padding": 0,
               "font-family": fontName,
               "color": fontColor,
               "font-size": fontSize + 'px',
               "text-align": fontTextalign,
-              "line-height": fontValign,
+              "display": "flex",
+              "align-items": alignItems,
+              "justify-content": justifyContent,
               "text-overflow": "clip", //hide text if out from element
               //"white-space": "nowrap" // dont wrap to second line
           })
+          try {
+              $slot[0].style.setProperty('line-height', '1.15', 'important')
+          } catch (e) {
+              $slot.css('line-height', '1.15')
+          }
+          $slot.attr('data-valign', fontValign || 'middle')
       }
   }
 
@@ -77,7 +94,7 @@
               if (textTimeout[slotid]) { //clear textTimeout to reset
                   clearTimeout(textTimeout[slotid])
               }
-              var renderEl = '<div id="text-' + slotid + '" class="text-slot"><span style="line-height:0;">' + src.text + '</span></div>'
+              var renderEl = '<div id="text-' + slotid + '" class="text-slot"><span class="text-slot-inner">' + src.text + '</span></div>'
               $('#slot-' + slotid).html(renderEl)
               // image: go to the next media after 5 seconds
               textTimeout[slotid] = setTimeout(changeText, src.duration)
