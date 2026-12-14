@@ -4,7 +4,8 @@
  * The Player never talks to NTU / Omnibus. CLESS-Server owns collection and
  * template rendering; the Player only polls:
  *
- *   GET {hostserver origin}/api/ntu-bus-arrivals/player/layout/{layout_id}/
+ *   GET {hostserver}/api/ntu-bus-arrivals/player/layout/{layout_id}/
+ *   (hostserver already includes the Server URL_PREFIX, e.g. …/demo)
  *   -> { ok, data_state, retrieved_at, stop, slots: [{ slot_id, slot_name,
  *        rendered_text, data_state }], raw }
  *
@@ -307,15 +308,14 @@
     // Server access + cache
     // ---------------------------------------------------------------------
 
-    function getHostServerOrigin() {
+    /**
+     * Full CLESS-Server base including URL_PREFIX (e.g. https://host/demo).
+     * Do not strip the path — NTU APIs are mounted under that prefix.
+     */
+    function getHostServerBase() {
         try {
             if (typeof config !== 'undefined' && config && config.hostserver) {
-                var raw = String(config.hostserver);
-                var parts = raw.split('/');
-                if (parts.length >= 3 && parts[0].indexOf(':') !== -1) {
-                    return parts[0] + '//' + parts[2];
-                }
-                return raw.replace(/\/+$/, '');
+                return String(config.hostserver).replace(/\/+$/, '');
             }
         } catch (e) { /* ignore */ }
         return '';
@@ -331,18 +331,18 @@
     }
 
     function buildPollUrl(layoutId) {
-        var origin = getHostServerOrigin();
-        if (!origin || !layoutId) return '';
+        var base = getHostServerBase();
+        if (!base || !layoutId) return '';
         return withCorsProxy(
-            origin + '/api/ntu-bus-arrivals/player/layout/' + encodeURIComponent(String(layoutId)) + '/'
+            base + '/api/ntu-bus-arrivals/player/layout/' + encodeURIComponent(String(layoutId)) + '/'
         );
     }
 
     function buildConfigUrl(layoutId) {
-        var origin = getHostServerOrigin();
-        if (!origin || !layoutId) return '';
+        var base = getHostServerBase();
+        if (!base || !layoutId) return '';
         return withCorsProxy(
-            origin + '/api/ntu-bus-arrivals/player/layout/' +
+            base + '/api/ntu-bus-arrivals/player/layout/' +
             encodeURIComponent(String(layoutId)) + '/config/'
         );
     }
@@ -392,11 +392,20 @@
                         cache: 'no-store',
                         signal: controller ? controller.signal : undefined
                     }).then(function (res) {
-                        if (!res || !res.ok) {
-                            finish(new Error('HTTP_' + (res ? res.status : 'ERROR')));
+                        if (!res) {
+                            finish(new Error('HTTP_ERROR'));
                             return null;
                         }
-                        return res.json().then(function (body) { finish(null, body); });
+                        return res.json().then(function (body) {
+                            if (!res.ok) {
+                                var code = body && (body.error_code || body.error) || ('HTTP_' + res.status);
+                                finish(new Error(String(code)));
+                                return;
+                            }
+                            finish(null, body);
+                        }).catch(function () {
+                            finish(new Error('HTTP_' + res.status));
+                        });
                     }).catch(function (err) {
                         finish(err || new Error('NTU_REQUEST_FAILED'));
                     });

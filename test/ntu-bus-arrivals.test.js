@@ -97,10 +97,15 @@ describe('NtuBusArrivalsPlayer', () => {
         assert.notEqual(result.state, 'live');
     });
 
-    it('builds poll URL from hostserver origin', () => {
-        const s = loadModule({ hostserver: 'https://cless.example/demo/' });
+    it('builds poll URL from hostserver including URL_PREFIX', () => {
+        const s = loadModule({
+            config: { hostserver: 'https://cless.example/demo/' }
+        });
         const url = s.NtuBusArrivalsPlayer._buildPollUrl('21');
-        assert.match(url, /\/api\/ntu-bus-arrivals\/player\/layout\/21\/?/);
+        assert.equal(
+            url,
+            'https://cless.example/demo/api/ntu-bus-arrivals/player/layout/21/'
+        );
     });
 
     it('caches and reloads last snapshot', () => {
@@ -185,9 +190,14 @@ describe('NtuBusArrivalsPlayer', () => {
         s.NtuBusArrivalsPlayer.stop('test');
     });
 
-    it('builds config URL from hostserver origin', () => {
-        const s = loadModule({ hostserver: 'https://cless.example/demo/' });
-        const url = s.NtuBusArrivalsPlayer._buildConfigUrl('21');
-        assert.match(url, /\/api\/ntu-bus-arrivals\/player\/layout\/21\/config\/?/);
+    it('builds config URL from hostserver including URL_PREFIX', () => {
+        const s = loadModule({
+            config: { hostserver: 'https://cless5.closed-loop.biz/demo' }
+        });
+        const url = s.NtuBusArrivalsPlayer._buildConfigUrl('507');
+        assert.equal(
+            url,
+            'https://cless5.closed-loop.biz/demo/api/ntu-bus-arrivals/player/layout/507/config/'
+        );
     });
 });
