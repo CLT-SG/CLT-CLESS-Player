@@ -7,6 +7,10 @@ var mediaEl = new Array()
 var mediasrcList = new Array()
 var mediafilenameList = new Array()
 var videoIdIncrease = new Array()
+/** Active Video.js player per media slot (for seamless loop / swap). */
+var slotActiveVideoPlayer = {}
+/** Optional hold-frame layer per slot to hide black gaps. */
+var slotVideoHoldFrame = {}
 
 function generateRandomNumber() {
     const minDigits = 7;
@@ -104,6 +108,70 @@ function parseStreamingUrl(rawSrc) {
 // Video support / error helpers
 // ------------------------------
 
+/** Basename from a media src (handles http URLs and plain filenames). */
+function _mediaFileNameFromSrc(src) {
+    if (!src || typeof src !== 'string') return ''
+    var clean = src.split('?')[0].split('#')[0]
+    var parts = clean.split('/').filter(Boolean)
+    return parts.length ? parts[parts.length - 1] : clean
+}
+
+/** MIME type for common video containers (avoid forcing video/mp4 on webm/mkv). */
+function _videoContentType(ext) {
+    var e = (ext || '').toLowerCase()
+    if (e === 'webm') return 'video/webm'
+    if (e === 'mkv') return 'video/x-matroska'
+    if (e === 'mov') return 'video/quicktime'
+    return 'video/mp4'
+}
+
+function _disposeSlotVideoPlayer(slotid) {
+    var player = slotActiveVideoPlayer[slotid]
+    if (player) {
+        try {
+            if (typeof player.dispose === 'function' && !player.isDisposed()) {
+                player.dispose()
+            }
+        } catch (e) {}
+    }
+    slotActiveVideoPlayer[slotid] = null
+}
+
+/**
+ * Capture last painted frame so the slot stays filled while the next clip starts.
+ */
+function _holdVideoFrame(slotid, previewele, player) {
+    try {
+        var el = player && player.el && player.el()
+        var vid = el && el.querySelector && el.querySelector('video')
+        if (!vid || !vid.videoWidth) return
+        var canvas = document.createElement('canvas')
+        canvas.width = vid.videoWidth
+        canvas.height = vid.videoHeight
+        var ctx = canvas.getContext('2d')
+        ctx.drawImage(vid, 0, 0, canvas.width, canvas.height)
+        var dataUri = canvas.toDataURL('image/jpeg', 0.85)
+        var $slot = $(previewele)
+        $slot.css('position', 'relative')
+        $slot.find('.vjs-hold-frame').remove()
+        $slot.append(
+            '<img class="vjs-hold-frame" alt="" src="' + dataUri +
+            '" style="position:absolute;inset:0;width:100%;height:100%;object-fit:fill;z-index:3;pointer-events:none;" />'
+        )
+        slotVideoHoldFrame[slotid] = true
+    } catch (e) {
+        // ignore capture failures
+    }
+}
+
+function _clearVideoHoldFrame(slotid, previewele) {
+    if (!slotVideoHoldFrame[slotid]) return
+    try {
+        $(previewele).find('.vjs-hold-frame').remove()
+    } catch (e) {}
+    slotVideoHoldFrame[slotid] = false
+}
+
 /**
  * Centralized VideoJS error handler.
  * Captures the error safely, shows a friendly overlay and skips to next media.
@@ -124,11 +192,16 @@ function _handleVideoJsError(player, previewele, slotid, reason) {
     // If this is a decode error (MEDIA_ERR_DECODE), inform user about possible codec issues
     if (err && err.code === 3) {
         $(previewele).html('<div style="display:flex;align-items:center;justify-content:center;height:100%;background:#1a1a1a;color:#ff6b6b;font-size:14px;padding:20px;text-align:center;"><div><strong>Video Codec Error</strong><br/>This device/browser does not support the video codec used. Please provide H.264/MP4 or HLS.</div></div>')
+    } else if (err && err.code === 4) {
+        $(previewele).html('<div style="display:flex;align-items:center;justify-content:center;height:100%;background:#1a1a1a;color:#ff6b6b;font-size:14px;padding:20px;text-align:center;"><div><strong>Video Source Error</strong><br/>File missing, still downloading, or format/MIME not supported. Use H.264 MP4.</div></div>')
     } else {
         $(previewele).html('<div style="display:flex;align-items:center;justify-content:center;height:100%;background:#1a1a1a;color:#ff6b6b;font-size:14px;padding:20px;text-align:center;"><div><strong>Video Error</strong><br/>An error occurred while playing this video.</div></div>')
     }
 
     try {
+        if (slotActiveVideoPlayer[slotid] === player) {
+            slotActiveVideoPlayer[slotid] = null
+        }
         if (player && typeof player.dispose === 'function' && !player.isDisposed()) {
             player.dispose()
         }
@@ -174,8 +247,9 @@ function mediaFunc(slotitem, slotid, mediapath) {
         }
         
         var duration = media['attributes']['duration']
-        var n = src.lastIndexOf('.')
-        var mediamode = src.substring(n + 1)
+        var srcPathOnly = (src || '').split('?')[0].split('#')[0]
+        var n = srcPathOnly.lastIndexOf('.')
+        var mediamode = (n >= 0 ? srcPathOnly.substring(n + 1) : '').toLowerCase()
         var ytbe = src.split("/")
         //media file location
         var mediaLocalPath
@@ -260,7 +334,8 @@ function mediaFunc(slotitem, slotid, mediapath) {
                     var contentObj = new Object()
                     contentObj.contentUrl = src
                     contentObj.contentDuration = duration
-                    contentObj.contentType = "video/mp4"
+                    var ext = _mediaFileNameFromSrc(src).split('.').pop()
+                    contentObj.contentType = _videoContentType(ext)
                     contentObj.mediaType = "VIDEO"
                     medialoop[slotid].push(contentObj)
                 }
@@ -273,10 +348,10 @@ function mediaFunc(slotitem, slotid, mediapath) {
         }
         
         // === Handle Legacy Formats (backward compatibility) ===
-        if (['png', 'jpg', 'jpeg', 'bmp', 'gif', 'mp4', 'webm'].includes(mediamode)) { //image and video format
+        if (['png', 'jpg', 'jpeg', 'bmp', 'gif', 'mp4', 'webm', 'mkv', 'mov'].includes(mediamode)) { //image and video format
             if (src != 'none') {
-                var mediaName = src.split('/')
-                mediaName = mediaName[1]
+                // Use last path segment (NOT [1]) so http://host/path/file.mp4 and bare filenames work
+                var mediaName = _mediaFileNameFromSrc(src)
                 //add source to media list and isnert to cpanel
                 mediafilenameList.push(mediaName)
                 mediaLocalPath = homedir + '/clessapp/res/' + mediaName
@@ -317,12 +392,13 @@ function mediaFunc(slotitem, slotid, mediapath) {
             contentObj.contentType = "application/x-mpegURL"
             contentObj.mediaType = "STREAM"
             medialoop[slotid].push(contentObj)
-        } else if (['mp4', 'webm', 'mkv'].includes(mediamode)) { //video mp4/webm format
+        } else if (['mp4', 'webm', 'mkv', 'mov'].includes(mediamode)) { //video mp4/webm format
             var contentObj = new Object()
             contentObj.contentUrl = mediaLocalPath
             contentObj.contentDuration = duration
-            contentObj.contentType = "video/mp4"
+            contentObj.contentType = _videoContentType(mediamode)
             contentObj.mediaType = "VIDEO"
+            contentObj.downloadUrl = mediaDownloadURL
             medialoop[slotid].push(contentObj)
         } else if (['flv'].includes(mediamode)) { //video flv format
             var contentObj = new Object()
@@ -344,14 +420,176 @@ function mediaFunc(slotitem, slotid, mediapath) {
 
 //play next media after current media has finished
 function changeMedia(slotid) {
+    if (!medialoop[slotid] || !medialoop[slotid].length) {
+        return
+    }
     if (mediaCurIndex[slotid] >= medialoop[slotid].length) {
         // modified this so it would display the first image/video when looping
         mediaCurIndex[slotid] = 0
     }
-    //check if got more media inside slot
-    if (medialoop[slotid].length != 1) {
-        appendMediaElement(medialoop[slotid][mediaCurIndex[slotid]], '#slot-' + slotid, slotid)
-        mediaCurIndex[slotid]++
+    var next = medialoop[slotid][mediaCurIndex[slotid]]
+    // Single-item VIDEO loops natively (no dispose). Other single items stay put.
+    if (medialoop[slotid].length === 1) {
+        if (next && next.mediaType === 'VIDEO') {
+            var active = slotActiveVideoPlayer[slotid]
+            if (active && !active.isDisposed()) {
+                try {
+                    active.currentTime(0)
+                    var p = active.play()
+                    if (p && typeof p.catch === 'function') p.catch(function () {})
+                    return
+                } catch (e) {}
+            }
+            appendMediaElement(next, '#slot-' + slotid, slotid)
+        }
+        return
+    }
+    appendMediaElement(next, '#slot-' + slotid, slotid)
+    mediaCurIndex[slotid]++
+}
+
+/**
+ * Play a VIDEO asset without a black flash:
+ * - single-item playlist → native Video.js loop (no dispose/recreate)
+ * - multi-item playlist → hold last frame, preload next under it, swap on playing
+ */
+async function _appendSeamlessVideo(asset, previewele, slotid, videojsid, duration) {
+    var $slot = $(previewele)
+    $slot.css({ position: 'relative', overflow: 'hidden', backgroundColor: '#000' })
+
+    var playUrl = asset.contentUrl
+    // Wait briefly if local file is still downloading (avoids MEDIA_ERR_SRC_NOT_SUPPORTED)
+    try {
+        if (playUrl && typeof playUrl === 'string' && playUrl.indexOf('://') === -1 && typeof fs !== 'undefined' && fs.existsSync) {
+            if (!fs.existsSync(playUrl) && asset.downloadUrl) {
+                try {
+                    await ipcRenderer.invoke('app-downloadmedia', {
+                        mediaURL: asset.downloadUrl,
+                        mediaPathSrc: playUrl
+                    })
+                } catch (e) {
+                    log.warn('VIDEO download wait failed', e)
+                }
+            }
+            var waited = 0
+            while (!fs.existsSync(playUrl) && waited < 8000) {
+                await new Promise(function (r) { setTimeout(r, 250) })
+                waited += 250
+            }
+            if (!fs.existsSync(playUrl)) {
+                log.warn('VIDEO local file missing after wait:', playUrl)
+            }
+        }
+    } catch (e) {}
+
+    var playlistLen = (medialoop[slotid] && medialoop[slotid].length) || 0
+    var useNativeLoop = playlistLen === 1
+
+    var oldPlayer = slotActiveVideoPlayer[slotid]
+    if (oldPlayer && !oldPlayer.isDisposed()) {
+        _holdVideoFrame(slotid, previewele, oldPlayer)
+    }
+
+    var videoHtml =
+        '<video id="video-' + videojsid + '" class="video-js vjs-default-skin vjs-fill media-slot" playsinline preload="auto" data-setup="{}"' +
+        ' style="position:absolute;inset:0;width:100%;height:100%;background:#000;">'
+    videoHtml += "<source src='" + playUrl + "' type='" + (asset.contentType || 'video/mp4') + "'>"
+    videoHtml += '</video>'
+
+    // Layer the next player above the hold-frame but under nothing else until playing
+    var $layer = $('<div class="vjs-seamless-layer" style="position:absolute;inset:0;z-index:2;opacity:0;background:#000;"></div>')
+    $layer.html(videoHtml)
+    // Keep previous player DOM until new one is playing (then dispose)
+    if (!oldPlayer || oldPlayer.isDisposed()) {
+        $slot.find('.vjs-seamless-layer').remove()
+        // Keep hold-frame if present
+        $slot.children().not('.vjs-hold-frame').remove()
+    }
+    $slot.append($layer)
+
+    var player = videojs('video-' + videojsid, {
+        autoplay: true,
+        controls: false,
+        preload: 'auto',
+        loop: useNativeLoop,
+        fill: true,
+        sources: [{ src: playUrl, type: asset.contentType || 'video/mp4' }]
+    }, function () {})
+    player.controls(false)
+    videoJSPlayer[videojsid] = player
+    slotActiveVideoPlayer[slotid] = player
+
+    if (typeof setupVideoSync === 'function') {
+        setupVideoSync(player, videojsid)
+    }
+
+    var revealed = false
+    function revealNewPlayer() {
+        if (revealed) return
+        revealed = true
+        $layer.css('opacity', '1')
+        _clearVideoHoldFrame(slotid, previewele)
+        if (oldPlayer && oldPlayer !== player) {
+            try {
+                if (!oldPlayer.isDisposed()) oldPlayer.dispose()
+            } catch (e) {}
+        }
+        // Remove any leftover seamless layers except current
+        $slot.find('.vjs-seamless-layer').each(function () {
+            if (this !== $layer[0]) {
+                $(this).remove()
+            }
+        })
+    }
+
+    player.ready(function () {
+        player.one('playing', revealNewPlayer)
+        player.one('loadeddata', function () {
+            // Fallback if autoplay is blocked from firing "playing" immediately
+            setTimeout(revealNewPlayer, 50)
+        })
+        var playPromise = player.play()
+        if (playPromise && typeof playPromise.catch === 'function') {
+            playPromise.catch(function () {
+                revealNewPlayer()
+            })
+        }
+    })
+
+    player.on('error', function () {
+        _handleVideoJsError(this, previewele, slotid, 'VIDEO')
+    })
+
+    if (useNativeLoop) {
+        // Background / single clip: HTML5 loop — no dispose, no black gap
+        return
+    }
+
+    // Playlist: advance once without blanking the slot
+    var advanced = false
+    function advanceOnce() {
+        if (advanced) return
+        advanced = true
+        try { player.off('ended') } catch (e) {}
+        try { player.off('timeupdate') } catch (e) {}
+        _holdVideoFrame(slotid, previewele, player)
+        changeMedia(slotid)
+    }
+
+    if (duration == 0) {
+        player.on('ended', advanceOnce)
+        // Chrome sometimes skips ended; near-end timeupdate backup
+        player.on('timeupdate', function () {
+            try {
+                var d = player.duration()
+                var t = player.currentTime()
+                if (d && isFinite(d) && d > 0 && t >= d - 0.15) {
+                    advanceOnce()
+                }
+            } catch (e) {}
+        })
+    } else {
+        mediaTimeout[slotid] = setTimeout(advanceOnce, duration)
     }
 }
 
@@ -421,43 +659,8 @@ async function appendMediaElement(asset, previewele, slotid) {
         videoJSPlayer[videojsid].on('error', function () {
             _handleVideoJsError(this, previewele, slotid, 'STREAM')
         })
-    } else if (asset.mediaType == "VIDEO") { //basic video player
-        mediaEl[slotid] =
-            '<video id="video-' + videojsid + '" poster="http://dummyimage.com/320x240/ffffff/fff" class="video-js vjs-default-skin vjs-fill" class="media-slot" autoplay controls preload="metadata" data-setup="{}">'
-        mediaEl[slotid] += "<source src='" + asset.contentUrl + "' type='" + asset.contentType + "'>"
-        mediaEl[slotid] += "</video>"
-        $(previewele).html(mediaEl[slotid])
-        videoJSPlayer[videojsid] = videojs('video-' + videojsid, {}, function () {})
-        videoJSPlayer[videojsid].controls(false)
-        
-        // Add synchronization support to VideoJS player
-        if (videoJSPlayer[videojsid]) {
-            setupVideoSync(videoJSPlayer[videojsid], videojsid);
-        }
-        
-        //check if duration 0 then play full duration
-
-        if (duration == 0) {
-            videoJSPlayer[videojsid].on("timeupdate", function (event) { //chrome fix
-                if (videoJSPlayer[videojsid].currentTime() == videoJSPlayer[videojsid].duration()) {
-                    videoJSPlayer[videojsid].dispose()
-                    changeMedia(slotid)
-                }
-            })
-            // if not play with duration 
-        } else {
-            videoJSPlayer[videojsid].on('timeupdate', function () {
-                var currTime = videoJSPlayer[videojsid].currentTime()
-                currTime = parseInt(currTime) * 1000
-                if (currTime == duration) {
-                    videoJSPlayer[videojsid].dispose()
-                    changeMedia(slotid)
-                }
-            })
-        }
-        videoJSPlayer[videojsid].on('error', function () {
-            _handleVideoJsError(this, previewele, slotid, 'VIDEO')
-        })
+    } else if (asset.mediaType == "VIDEO") { //basic video player — seamless loop / next
+        await _appendSeamlessVideo(asset, previewele, slotid, videojsid, duration)
     } else if (asset.mediaType == "CCTV") { //cctv video player
         mediaEl[slotid] =
             '<video id="video-' + videojsid + '" poster="http://dummyimage.com/320x240/ffffff/fff" class="video-js vjs-default-skin vjs-fill" class="media-slot" autoplay controls preload="metadata" data-setup="{}">'
