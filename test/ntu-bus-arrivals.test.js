@@ -75,6 +75,31 @@ describe('NtuBusArrivalsPlayer', () => {
         assert.equal(cfg.slots.length, 1);
     });
 
+    it('keeps empty rendered_text instead of falling back to raw board', () => {
+        const s = loadModule();
+        const result = s.NtuBusArrivalsPlayer._composeSlotText(
+            {
+                slot_id: '2',
+                slot_name: 'next_stop_name',
+                offline_message: 'Unable to refresh arrivals'
+            },
+            {
+                ok: true,
+                data_state: 'live',
+                stop: { name: 'Hall 6', code: 'Hall 6' },
+                slots: [{ slot_id: '2', slot_name: 'next_stop_name', rendered_text: '', data_state: 'live' }],
+                raw: {
+                    arrivals: [
+                        { route_name: 'Blue', next_arrival: 5, following_arrival: 10 }
+                    ]
+                }
+            },
+            null
+        );
+        assert.equal(result.text, '');
+        assert.doesNotMatch(result.text, /Next Bus/i);
+    });
+
     it('keeps rendered_text clean when data is stale (no banner append)', () => {
         const s = loadModule();
         const result = s.NtuBusArrivalsPlayer._composeSlotText(

@@ -626,9 +626,13 @@
         var payloadSlot = findPayloadSlot(payload, slot, onlySlot);
         var serverState = String((payloadSlot && payloadSlot.data_state) || payload.data_state || 'live').toLowerCase();
         var state = displayOverride || serverState;
-        var hasRendered = payloadSlot && typeof payloadSlot.rendered_text === 'string' &&
-            payloadSlot.rendered_text.trim() !== '';
-        var text = hasRendered ? normalizeNewlines(payloadSlot.rendered_text) : fallbackTextFromRaw(payload, slot);
+        // Honor server rendered_text even when empty (e.g. no previous stop at
+        // route start). Falling back to raw board text produced junk like
+        // "Bus Next Bus: - Following Bus: -" for {{next_stop_name}} slots.
+        var hasRendered = payloadSlot && typeof payloadSlot.rendered_text === 'string';
+        var text = hasRendered
+            ? normalizeNewlines(payloadSlot.rendered_text)
+            : fallbackTextFromRaw(payload, slot);
         var style = {};
         if (payloadSlot && payloadSlot.style && typeof payloadSlot.style === 'object') {
             Object.keys(payloadSlot.style).forEach(function (key) {
