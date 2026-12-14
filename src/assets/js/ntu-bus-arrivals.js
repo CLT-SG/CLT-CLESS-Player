@@ -628,9 +628,15 @@
         var hasRendered = payloadSlot && typeof payloadSlot.rendered_text === 'string' &&
             payloadSlot.rendered_text.trim() !== '';
         var text = hasRendered ? normalizeNewlines(payloadSlot.rendered_text) : fallbackTextFromRaw(payload, slot);
-        var fontColor = '';
+        var style = {};
+        if (payloadSlot && payloadSlot.style && typeof payloadSlot.style === 'object') {
+            Object.keys(payloadSlot.style).forEach(function (key) {
+                var v = payloadSlot.style[key];
+                if (v != null && String(v).trim() !== '') style[key] = String(v).trim();
+            });
+        }
         if (payloadSlot && payloadSlot.font_color != null && String(payloadSlot.font_color).trim() !== '') {
-            fontColor = String(payloadSlot.font_color).trim();
+            style.color = String(payloadSlot.font_color).trim();
         }
         if (state !== 'live') {
             text = relabelLiveTokens(text, state);
@@ -643,27 +649,37 @@
             text: text,
             state: state,
             source: hasRendered ? 'rendered_text' : 'raw',
-            font_color: fontColor
+            font_color: style.color || '',
+            style: style
         };
     }
 
-    function applySlotFontColor(numericId, color, sess) {
+    var STYLE_PROPS = ['color', 'fontSize', 'textAlign', 'fontWeight', 'fontStyle'];
+
+    function applySlotStyles(numericId, style, sess) {
         if (typeof $ !== 'function' || !numericId) return;
         var $el = $('#slot-' + numericId);
         if (!$el || !$el.length) return;
-        if (!sess.originalColors) sess.originalColors = {};
-        if (sess.originalColors[numericId] == null) {
-            try {
-                sess.originalColors[numericId] = $el.css('color') || '';
-            } catch (e) {
-                sess.originalColors[numericId] = '';
+        if (!sess.originalStyles) sess.originalStyles = {};
+        if (!sess.originalStyles[numericId]) {
+            var originals = {};
+            STYLE_PROPS.forEach(function (prop) {
+                try {
+                    originals[prop] = $el.css(prop) || '';
+                } catch (e) {
+                    originals[prop] = '';
+                }
+            });
+            sess.originalStyles[numericId] = originals;
+        }
+        var next = style && typeof style === 'object' ? style : {};
+        STYLE_PROPS.forEach(function (prop) {
+            if (next[prop]) {
+                $el.css(prop, next[prop]);
+            } else if (sess.originalStyles[numericId][prop]) {
+                $el.css(prop, sess.originalStyles[numericId][prop]);
             }
-        }
-        if (color) {
-            $el.css('color', color);
-        } else if (sess.originalColors[numericId] !== '') {
-            $el.css('color', sess.originalColors[numericId]);
-        }
+        });
     }
 
     function toSlotMarkup(text, slotType) {
@@ -762,7 +778,11 @@
                 result.source = composed.source;
                 result.text = composed.text;
                 result.font_color = composed.font_color || '';
-                var renderKey = target.type + '|' + markup + '|' + result.font_color;
+                result.style = composed.style || {};
+                var styleKey = STYLE_PROPS.map(function (p) {
+                    return p + '=' + (result.style[p] || '');
+                }).join(';');
+                var renderKey = target.type + '|' + markup + '|' + styleKey;
                 if (sess.lastRendered[key] === renderKey) {
                     result.ok = true;
                     result.unchanged = true;
@@ -772,7 +792,7 @@
                     result.ok = true;
                     result.rendered_at = new Date(nowMs()).toISOString();
                 }
-                applySlotFontColor(target.numericId, result.font_color, sess);
+                applySlotStyles(target.numericId, result.style, sess);
             } catch (err) {
                 result.ok = false;
                 result.error_code = 'RENDER_FAILED';
