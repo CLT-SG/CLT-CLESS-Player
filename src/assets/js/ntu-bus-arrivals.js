@@ -39,7 +39,18 @@
         no_arrival_message: 'No buses expected',
         stale_message: 'Arrival data may be outdated',
         offline_message: 'Unable to refresh arrivals',
+        not_operating_message: 'Service not operating',
         unavailable_message: ''
+    };
+
+    var DEFAULT_DISPLAY_TEXT = {
+        arriving_label: 'Arriving',
+        minutes_format: '{n} min',
+        empty_eta_label: '—',
+        no_arrival_message: DEFAULT_MESSAGES.no_arrival_message,
+        stale_message: DEFAULT_MESSAGES.stale_message,
+        offline_message: DEFAULT_MESSAGES.offline_message,
+        not_operating_message: DEFAULT_MESSAGES.not_operating_message
     };
 
     var STATE_LABELS = {
@@ -262,15 +273,38 @@
         return out;
     }
 
+    function resolveDisplayText(raw) {
+        raw = raw || {};
+        var src = (raw.display_text && typeof raw.display_text === 'object') ? raw.display_text : {};
+        var out = {};
+        Object.keys(DEFAULT_DISPLAY_TEXT).forEach(function (key) {
+            var v = src[key];
+            if (v == null || v === '') v = raw[key];
+            out[key] = (v == null || v === '') ? DEFAULT_DISPLAY_TEXT[key] : String(v);
+            if (key === 'minutes_format' && out[key].indexOf('{n}') === -1) {
+                out[key] = DEFAULT_DISPLAY_TEXT.minutes_format;
+            }
+        });
+        return out;
+    }
+
     function slotDefaults(raw) {
         raw = raw || {};
+        var display = resolveDisplayText(raw);
         var d = {
             stop_code: raw.stop_code || '',
             stop_name: raw.stop_name || '',
-            routes: toList(raw.routes)
+            routes: toList(raw.routes),
+            display_text: display
         };
         Object.keys(DEFAULT_MESSAGES).forEach(function (key) {
-            d[key] = raw[key] != null && raw[key] !== '' ? String(raw[key]) : DEFAULT_MESSAGES[key];
+            if (raw[key] != null && raw[key] !== '') {
+                d[key] = String(raw[key]);
+            } else if (display[key]) {
+                d[key] = display[key];
+            } else {
+                d[key] = DEFAULT_MESSAGES[key];
+            }
         });
         return d;
     }
@@ -299,6 +333,7 @@
             routes: defaults.routes,
             refresh_interval_seconds: clampRefresh(raw.refresh_interval_seconds),
             stale_after_seconds: Number(raw.stale_after_seconds) > 0 ? Number(raw.stale_after_seconds) : 0,
+            display_text: defaults.display_text,
             defaults: defaults,
             slots: slots
         };
@@ -480,14 +515,34 @@
         return String(text == null ? '' : text).replace(/\r\n?/g, '\n').replace(/\\n/g, '\n');
     }
 
+    function currentDisplayText() {
+        try {
+            if (session && session.config && session.config.display_text) {
+                return session.config.display_text;
+            }
+            if (session && session.config && session.config.defaults && session.config.defaults.display_text) {
+                return session.config.defaults.display_text;
+            }
+        } catch (e) { /* ignore */ }
+        return DEFAULT_DISPLAY_TEXT;
+    }
+
     function formatArrival(value) {
-        if (value == null || value === '') return '';
-        if (typeof value === 'string' || typeof value === 'number') return String(value);
+        var labels = currentDisplayText();
+        if (value == null || value === '') return labels.empty_eta_label || '';
+        if (typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(String(value).trim()))) {
+            var mins = parseInt(value, 10);
+            if (isNaN(mins)) return String(value);
+            if (mins <= 0) return labels.arriving_label || DEFAULT_DISPLAY_TEXT.arriving_label;
+            var fmt = labels.minutes_format || DEFAULT_DISPLAY_TEXT.minutes_format;
+            return String(fmt).split('{n}').join(String(mins));
+        }
+        if (typeof value === 'string') return String(value);
         if (typeof value === 'object') {
             if (value.text) return String(value.text);
             if (value.display) return String(value.display);
             if (value.eta) return String(value.eta);
-            if (value.minutes != null) return value.minutes + ' min';
+            if (value.minutes != null) return formatArrival(value.minutes);
             if (value.arrival_time) return String(value.arrival_time);
         }
         return '';
