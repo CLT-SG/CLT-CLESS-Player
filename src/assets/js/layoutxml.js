@@ -329,6 +329,15 @@ function getLayoutXML(result2) {
             }
         })
     }
+
+    if (typeof NtuBusArrivalsPlayer !== 'undefined' && NtuBusArrivalsPlayer &&
+        typeof NtuBusArrivalsPlayer.onLayoutRendered === 'function') {
+        try {
+            NtuBusArrivalsPlayer.onLayoutRendered(result2)
+        } catch (e) {
+            log.warn('NTU Bus Arrivals hook failed: ' + (e && e.message))
+        }
+    }
 }
 
 

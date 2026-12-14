@@ -603,6 +603,70 @@ return (async function () {
         }
     })
 
+    /**
+     * NTU Bus Arrivals — the renderer polls CLESS-Server directly and posts its
+     * poller state here so operators / CLESS-Server can check it.
+     * POST /api/ntu-bus-arrivals/status   (renderer -> control panel)
+     * GET  /api/ntu-bus-arrivals/status   (latest renderer status)
+     * GET  /api/ntu-bus-arrivals/health
+     */
+    var ntuBusArrivalsStatus = null
+
+    app.post('/api/ntu-bus-arrivals/status', function (req, res) {
+        try {
+            var body = req.body || {}
+            if (typeof body === 'string') {
+                try { body = JSON.parse(body) } catch (e) { body = {} }
+            }
+            ntuBusArrivalsStatus = Object.assign({ received_at: new Date().toISOString() }, body)
+            log.info('ntu-bus-arrivals-status: ' + JSON.stringify({
+                layout_id: body.layout_id || null,
+                connection: body.connection || null,
+                data_state: body.data_state || null,
+                last_error: body.last_error || null
+            }))
+            io.emit('cpanel-ntu-bus-arrivals-status', ntuBusArrivalsStatus)
+            res.json({ status: 'ok' })
+        } catch (error) {
+            log.error('API: NTU Bus Arrivals status error:', error)
+            if (!res.headersSent) {
+                res.status(500).json({ status: 'error', message: error.message })
+            }
+        }
+    })
+
+    app.get('/api/ntu-bus-arrivals/status', function (req, res) {
+        res.json({
+            success: true,
+            status: ntuBusArrivalsStatus || { active: false, connection: 'idle', data_state: 'unknown', slots: [] }
+        })
+    })
+
+    app.get('/api/ntu-bus-arrivals/health', function (req, res) {
+        try {
+            var rendererConnected = Boolean(userID && userID['eCLESS'] && io.sockets.sockets.get(userID['eCLESS']))
+            var ntu = ntuBusArrivalsStatus || {}
+            res.json({
+                success: true,
+                status: 'ok',
+                service: 'cless-player',
+                module: 'ntu_bus_arrivals',
+                renderer_connected: rendererConnected,
+                active: !!ntu.active,
+                layout_id: ntu.layout_id || null,
+                connection: ntu.connection || 'idle',
+                data_state: ntu.data_state || 'unknown',
+                last_success_at: ntu.last_success_at || null,
+                last_error: ntu.last_error || null,
+                status_received_at: ntu.received_at || null,
+                timestamp: new Date().toISOString()
+            })
+        } catch (error) {
+            log.error('API: NTU Bus Arrivals health error:', error)
+            res.status(500).json({ success: false, status: 'error', error: error.message })
+        }
+    })
+
     app.get('/api/update-layout', function (req, res) {
         try {
             var electronID = io.sockets.sockets.get(userID['eCLESS'])

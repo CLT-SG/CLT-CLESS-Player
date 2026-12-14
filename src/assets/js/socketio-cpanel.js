@@ -2634,7 +2634,10 @@ socket.on('replacetextslot', function (msg) {
 });
 
 // Helper function to update text slot content in DOM
-function updateTextSlotContent(id, slottype, text, layoutIdToSave) {
+// options.preserveLoop: keep the layout loop timer running (used by periodic
+// data sources such as NTU Bus Arrivals; Control Panel edits omit it).
+function updateTextSlotContent(id, slottype, text, layoutIdToSave, options) {
+    options = options || {};
     // Save current playing layout ID using sync function for consistent tracking
     if (layoutIdToSave) {
         syncCurrentPlayLayoutID(layoutIdToSave);
@@ -2676,7 +2679,7 @@ function updateTextSlotContent(id, slottype, text, layoutIdToSave) {
 
         console.log('=== RENDERER PROCESS: Text content update completed successfully');
 
-        if (loopTimeout) {
+        if (loopTimeout && !options.preserveLoop) {
             console.log('=== RENDERER PROCESS: Clearing existing loopTimeout to prevent conflicts ===');
             clearTimeout(loopTimeout);
             loopTimeout = null;

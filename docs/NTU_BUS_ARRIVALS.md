@@ -1,0 +1,51 @@
+# NTU Bus Arrivals (CLESS-Player)
+
+Displays NTU shuttle arrival text in existing Text / ticker / fader / scroller slots.
+
+## Data flow
+
+CLESS-Server collects Omnibus data and renders templates. The Player polls:
+
+```http
+GET {hostserver origin}/api/ntu-bus-arrivals/player/layout/{layout_id}/
+```
+
+and applies `slots[].rendered_text` through `updateTextSlotContent()` without reloading the layout.
+
+The Player never runs the `ntu` CLI and never contacts NTU upstream services.
+
+## Layout config
+
+Published layouts may include:
+
+```json
+{
+  "ntu_bus_arrivals": {
+    "enabled": true,
+    "layout_id": "12",
+    "stop_code": "Hall 6",
+    "refresh_interval_seconds": 30,
+    "slots": [
+      {
+        "slot_id": "45",
+        "slot_name": "BusBoard",
+        "data_source": "ntu_bus_arrivals"
+      }
+    ]
+  }
+}
+```
+
+`NtuBusArrivalsPlayer.onLayoutRendered()` is invoked at the end of `getLayoutXML()`.
+
+## Offline / stale
+
+- Last successful payload is stored in `localStorage` under `ntu-bus-arrivals-<layout_id>`
+- While disconnected, the last snapshot remains on screen with stale/offline messaging
+- Polling resumes automatically when the server responds again
+- Failures are isolated and must not interrupt media, widgets, or the layout loop
+
+## Control Panel
+
+- `POST /api/ntu-bus-arrivals/status` — renderer status relay
+- `GET /api/ntu-bus-arrivals/health` — module health for operators
