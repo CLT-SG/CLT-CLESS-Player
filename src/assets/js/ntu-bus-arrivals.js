@@ -628,6 +628,10 @@
         var hasRendered = payloadSlot && typeof payloadSlot.rendered_text === 'string' &&
             payloadSlot.rendered_text.trim() !== '';
         var text = hasRendered ? normalizeNewlines(payloadSlot.rendered_text) : fallbackTextFromRaw(payload, slot);
+        var fontColor = '';
+        if (payloadSlot && payloadSlot.font_color != null && String(payloadSlot.font_color).trim() !== '') {
+            fontColor = String(payloadSlot.font_color).trim();
+        }
         if (state !== 'live') {
             text = relabelLiveTokens(text, state);
             var message = messageForState(state, slot);
@@ -635,7 +639,31 @@
                 text = text.replace(/\s+$/, '') + '\n' + message;
             }
         }
-        return { text: text, state: state, source: hasRendered ? 'rendered_text' : 'raw' };
+        return {
+            text: text,
+            state: state,
+            source: hasRendered ? 'rendered_text' : 'raw',
+            font_color: fontColor
+        };
+    }
+
+    function applySlotFontColor(numericId, color, sess) {
+        if (typeof $ !== 'function' || !numericId) return;
+        var $el = $('#slot-' + numericId);
+        if (!$el || !$el.length) return;
+        if (!sess.originalColors) sess.originalColors = {};
+        if (sess.originalColors[numericId] == null) {
+            try {
+                sess.originalColors[numericId] = $el.css('color') || '';
+            } catch (e) {
+                sess.originalColors[numericId] = '';
+            }
+        }
+        if (color) {
+            $el.css('color', color);
+        } else if (sess.originalColors[numericId] !== '') {
+            $el.css('color', sess.originalColors[numericId]);
+        }
     }
 
     function toSlotMarkup(text, slotType) {
@@ -733,7 +761,8 @@
                 result.data_state = composed.state;
                 result.source = composed.source;
                 result.text = composed.text;
-                var renderKey = target.type + '|' + markup;
+                result.font_color = composed.font_color || '';
+                var renderKey = target.type + '|' + markup + '|' + result.font_color;
                 if (sess.lastRendered[key] === renderKey) {
                     result.ok = true;
                     result.unchanged = true;
@@ -743,6 +772,7 @@
                     result.ok = true;
                     result.rendered_at = new Date(nowMs()).toISOString();
                 }
+                applySlotFontColor(target.numericId, result.font_color, sess);
             } catch (err) {
                 result.ok = false;
                 result.error_code = 'RENDER_FAILED';
