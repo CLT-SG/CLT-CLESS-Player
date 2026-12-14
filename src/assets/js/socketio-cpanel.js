@@ -3777,9 +3777,13 @@ socket.on('replacemediaslot', function (msg) {
     var resfolder = msg['resfolder'];
     console.log('=== RENDERER PROCESS: Parsed numeric slot ID:', numericId, 'Source:', src, 'Resource folder:', resfolder);
 
-    var n = src.lastIndexOf('.');
-    var mediamode = src.substring(n + 1);
-    var mediaLocalPath = resfolder + '/' + src;
+    var srcBase = (typeof _mediaFileNameFromSrc === 'function')
+        ? _mediaFileNameFromSrc(src)
+        : (src || '').split('/').filter(Boolean).pop() || src;
+    var srcPathOnly = (srcBase || '').split('?')[0];
+    var n = srcPathOnly.lastIndexOf('.');
+    var mediamode = (n >= 0 ? srcPathOnly.substring(n + 1) : '').toLowerCase();
+    var mediaLocalPath = resfolder + '/' + srcBase;
     console.log('=== RENDERER PROCESS: Media mode:', mediamode, 'Local path:', mediaLocalPath);
 
     var duration = 0;
@@ -3906,11 +3910,13 @@ function createMediaObject(src, mediamode, mediaLocalPath, duration, ytbe) {
         contentObj.contentDuration = duration
         contentObj.contentType = "application/x-mpegURL"
         contentObj.mediaType = "STREAM"
-    } else if (['mp4', 'webm', 'mkv'].includes(mediamode)) { //video mp4/webm format
+    } else if (['mp4', 'webm', 'mkv', 'mov'].includes(mediamode)) { //video mp4/webm format
         console.log('=== RENDERER PROCESS: Processing video media (mp4/webm/mkv) ===');
         contentObj.contentUrl = mediaLocalPath
         contentObj.contentDuration = duration
-        contentObj.contentType = "video/mp4"
+        contentObj.contentType = (typeof _videoContentType === 'function')
+            ? _videoContentType(mediamode)
+            : (mediamode === 'webm' ? 'video/webm' : mediamode === 'mkv' ? 'video/x-matroska' : 'video/mp4')
         contentObj.mediaType = "VIDEO"
     } else if (['flv'].includes(mediamode)) { //video flv format
         console.log('=== RENDERER PROCESS: Processing FLV stream media ===');
