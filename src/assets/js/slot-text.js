@@ -37,20 +37,25 @@
           } else if (fontTextalign == 'right') {
               justifyContent = 'flex-end'
           }
-          $('#slot-' + index).css({
+          var $slot = $('#slot-' + index)
+          $slot.css({
               "padding": 0,
               "font-family": fontName,
               "color": fontColor,
               "font-size": fontSize + 'px',
               "text-align": fontTextalign,
-              "line-height": "1.15",
               "display": "flex",
               "align-items": alignItems,
               "justify-content": justifyContent,
               "text-overflow": "clip", //hide text if out from element
               //"white-space": "nowrap" // dont wrap to second line
           })
-          $('#slot-' + index).attr('data-valign', fontValign || 'middle')
+          try {
+              $slot[0].style.setProperty('line-height', '1.15', 'important')
+          } catch (e) {
+              $slot.css('line-height', '1.15')
+          }
+          $slot.attr('data-valign', fontValign || 'middle')
       }
   }
 
