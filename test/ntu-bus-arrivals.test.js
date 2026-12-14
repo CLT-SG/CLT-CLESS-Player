@@ -75,7 +75,7 @@ describe('NtuBusArrivalsPlayer', () => {
         assert.equal(cfg.slots.length, 1);
     });
 
-    it('composes offline/stale messages without claiming live', () => {
+    it('keeps rendered_text clean when data is stale (no banner append)', () => {
         const s = loadModule();
         const result = s.NtuBusArrivalsPlayer._composeSlotText(
             {
@@ -93,7 +93,8 @@ describe('NtuBusArrivalsPlayer', () => {
         );
         assert.equal(typeof result.text, 'string');
         assert.match(result.text, /NORTH SPINE/);
-        assert.match(result.text, /outdated|Stale|stale/i);
+        assert.doesNotMatch(result.text, /outdated/i);
+        assert.equal(result.text, 'NORTH SPINE\nBLUE 2 min');
         assert.notEqual(result.state, 'live');
     });
 

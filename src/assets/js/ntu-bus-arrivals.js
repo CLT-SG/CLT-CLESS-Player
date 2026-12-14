@@ -581,9 +581,10 @@
     }
 
     function messageForState(state, slot) {
+        // Never treat "cached" as stale — cached data is still usable.
         if (state === 'offline') return slot.offline_message;
-        if (state === 'stale' || state === 'cached') return slot.stale_message;
         if (state === 'unavailable') return slot.unavailable_message || slot.offline_message;
+        // Stale banners are not auto-appended onto every slot (see composeSlotText).
         return '';
     }
 
@@ -638,11 +639,16 @@
         if (payloadSlot && payloadSlot.font_color != null && String(payloadSlot.font_color).trim() !== '') {
             style.color = String(payloadSlot.font_color).trim();
         }
+        // Prefer the server's rendered_text as-is. Do not append stale/offline
+        // banners onto stop names / ETAs — that produced text like
+        // "Hall 11 Arrival data may be outdated" on every slot after refresh.
         if (state !== 'live') {
             text = relabelLiveTokens(text, state);
+        }
+        if (!hasRendered && (state === 'offline' || state === 'unavailable')) {
             var message = messageForState(state, slot);
             if (message && text.indexOf(message) === -1) {
-                text = text.replace(/\s+$/, '') + '\n' + message;
+                text = message;
             }
         }
         return {
