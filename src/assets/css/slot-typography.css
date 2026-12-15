@@ -1,0 +1,46 @@
+/* Advanced Text Slot typography (layout XML typography JSON) */
+
+.slot.has-typography .text-slot-inner,
+.slot.has-typography,
+.main-slot.has-typography .text-slot-inner,
+.main-slot.has-typography {
+  font-family: var(--slot-font-family, inherit);
+  font-size: var(--slot-font-size, inherit);
+  font-weight: var(--slot-font-weight, inherit);
+  font-style: var(--slot-font-style, normal);
+  letter-spacing: var(--slot-letter-spacing, normal);
+  line-height: var(--slot-line-height, 1.15);
+  text-align: var(--slot-text-align, center);
+  text-transform: var(--slot-text-transform, none);
+  text-decoration: var(--slot-text-decoration, none);
+  opacity: var(--slot-text-opacity, 1);
+  text-shadow: var(--slot-text-shadow, none);
+  -webkit-text-stroke: var(--slot-text-stroke, 0 transparent);
+  white-space: var(--slot-white-space, pre-wrap);
+  word-break: var(--slot-word-break, normal);
+}
+
+.slot.has-typography.fill-solid,
+.slot.has-typography.fill-solid .text-slot-inner,
+.main-slot.has-typography.fill-solid,
+.main-slot.has-typography.fill-solid .text-slot-inner,
+.main-slot.has-typography.fill-solid .js-marquee,
+.main-slot.has-typography.fill-solid .fader-slot,
+.main-slot.has-typography.fill-solid .date-slot,
+.main-slot.has-typography.fill-solid .time-slot,
+.main-slot.has-typography.fill-solid .datetime-slot {
+  color: var(--slot-fill-color, inherit);
+}
+
+.slot.has-typography.fill-gradient .text-slot-inner,
+.main-slot.has-typography.fill-gradient .text-slot-inner,
+.main-slot.has-typography.fill-gradient .js-marquee,
+.main-slot.has-typography.fill-gradient .fader-slot,
+.main-slot.has-typography.fill-gradient .date-slot,
+.main-slot.has-typography.fill-gradient .time-slot,
+.main-slot.has-typography.fill-gradient .datetime-slot {
+  color: transparent;
+  background-image: var(--slot-text-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+}

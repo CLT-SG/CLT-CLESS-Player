@@ -52,7 +52,9 @@ function tickerFunc(slotitem, index) {
             speed: txtSpeed
         })
     }
-    
+    if (typeof applySlotTypography === 'function') {
+        applySlotTypography(slotitem, index)
+    }
 }
 
 //scroller function
@@ -82,7 +84,9 @@ function scrollerFunc(slotitem, index) {
     $('#slot-' + index).find($('.js-marquee')).css({
         "text-align": 'center'
     })
-
+    if (typeof applySlotTypography === 'function') {
+        applySlotTypography(slotitem, index)
+    }
 }
 
 //text fader function
@@ -106,7 +110,9 @@ function faderFunc(slotitem, index) {
         fadeLoop('#fader-parent-' + index, txtSpeed)
         return renderEl
     })
-
+    if (typeof applySlotTypography === 'function') {
+        applySlotTypography(slotitem, index)
+    }
 }
 
 //repeat text fader effect
