@@ -665,29 +665,88 @@
     }
 
     var STYLE_PROPS = ['color', 'fontSize', 'textAlign', 'fontWeight', 'fontStyle'];
+    // Map NTU template style props → typography CSS custom properties so
+    // {{set_style}} / {{set_font_size}} still win on slots that use the
+    // Typography Designer (those slots style via --slot-* vars + .text-slot-inner).
+    var STYLE_TO_CSS_VAR = {
+        color: '--slot-fill-color',
+        fontSize: '--slot-font-size',
+        textAlign: '--slot-text-align',
+        fontWeight: '--slot-font-weight',
+        fontStyle: '--slot-font-style'
+    };
+
+    function typographyTargets($el) {
+        return $el.add($el.find('.text-slot-inner, .js-marquee, .fader-slot, .scroller-slot'));
+    }
+
+    function readCssVar(el, name) {
+        try {
+            return (el.style && el.style.getPropertyValue(name)) || '';
+        } catch (e) {
+            return '';
+        }
+    }
+
+    function writeCssVar(el, name, value) {
+        if (!el || !el.style || !name) return;
+        if (value == null || value === '') {
+            try { el.style.removeProperty(name); } catch (e) { /* ignore */ }
+            return;
+        }
+        try { el.style.setProperty(name, value); } catch (e) { /* ignore */ }
+    }
 
     function applySlotStyles(numericId, style, sess) {
         if (typeof $ !== 'function' || !numericId) return;
         var $el = $('#slot-' + numericId);
         if (!$el || !$el.length) return;
+        var el = $el[0];
+        var hasTypography = $el.hasClass('has-typography');
+        var $targets = typographyTargets($el);
         if (!sess.originalStyles) sess.originalStyles = {};
         if (!sess.originalStyles[numericId]) {
-            var originals = {};
+            var originals = { cssVars: {} };
             STYLE_PROPS.forEach(function (prop) {
                 try {
                     originals[prop] = $el.css(prop) || '';
                 } catch (e) {
                     originals[prop] = '';
                 }
+                var varName = STYLE_TO_CSS_VAR[prop];
+                if (varName) {
+                    originals.cssVars[varName] = readCssVar(el, varName);
+                }
             });
             sess.originalStyles[numericId] = originals;
         }
         var next = style && typeof style === 'object' ? style : {};
+        var originalsForSlot = sess.originalStyles[numericId];
         STYLE_PROPS.forEach(function (prop) {
+            var varName = STYLE_TO_CSS_VAR[prop];
             if (next[prop]) {
-                $el.css(prop, next[prop]);
-            } else if (sess.originalStyles[numericId][prop]) {
-                $el.css(prop, sess.originalStyles[numericId][prop]);
+                $targets.css(prop, next[prop]);
+                if (hasTypography && varName) {
+                    writeCssVar(el, varName, next[prop]);
+                    // Dynamic template colors must paint as solid fill; otherwise
+                    // gradient typography keeps color:transparent on the inner text.
+                    if (prop === 'color') {
+                        $el.removeClass('fill-gradient').addClass('fill-solid');
+                        writeCssVar(el, '--slot-fill-type', 'solid');
+                        writeCssVar(el, '--slot-text-gradient', 'none');
+                        $el.find('.text-slot-inner').css({
+                            color: next[prop],
+                            backgroundImage: 'none',
+                            webkitBackgroundClip: 'border-box',
+                            backgroundClip: 'border-box'
+                        });
+                    }
+                }
+            } else if (originalsForSlot[prop]) {
+                $targets.css(prop, originalsForSlot[prop]);
+                if (hasTypography && varName) {
+                    writeCssVar(el, varName, originalsForSlot.cssVars[varName] || '');
+                }
             }
         });
     }
@@ -798,6 +857,11 @@
                     result.unchanged = true;
                 } else {
                     result.via = renderIntoSlot(target.numericId, target.type, markup);
+                    // Content replace rebuilds .text-slot-inner; re-apply typography
+                    // baseline (glow/outline/font) before NTU template style overrides.
+                    if (typeof reapplySlotTypography === 'function') {
+                        try { reapplySlotTypography(target.numericId); } catch (e) { /* ignore */ }
+                    }
                     sess.lastRendered[key] = renderKey;
                     result.ok = true;
                     result.rendered_at = new Date(nowMs()).toISOString();
@@ -1108,6 +1172,7 @@
         _extractConfig: extractConfig,
         _getLayoutMeta: getLayoutMeta,
         _composeSlotText: composeSlotText,
+        _applySlotStyles: applySlotStyles,
         _toSlotMarkup: toSlotMarkup,
         _buildPollUrl: buildPollUrl,
         _buildConfigUrl: buildConfigUrl,

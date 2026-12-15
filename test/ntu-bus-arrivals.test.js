@@ -226,4 +226,83 @@ describe('NtuBusArrivalsPlayer', () => {
             'https://cless5.closed-loop.biz/demo/api/ntu-bus-arrivals/player/layout/507/config/'
         );
     });
+
+    it('applySlotStyles updates typography CSS vars for set_style color and font_size', () => {
+        const props = {};
+        const cssVars = {
+            '--slot-fill-color': '#7DF9FF',
+            '--slot-font-size': '48px'
+        };
+        const el = {
+            style: {
+                getPropertyValue: (name) => cssVars[name] || '',
+                setProperty: (name, value) => { cssVars[name] = value; },
+                removeProperty: (name) => { delete cssVars[name]; }
+            }
+        };
+        const classList = new Set(['has-typography', 'fill-solid']);
+        const $el = {
+            length: 1,
+            0: el,
+            hasClass: (name) => classList.has(name),
+            addClass: (name) => { classList.add(name); return $el; },
+            removeClass: (name) => { classList.delete(name); return $el; },
+            css: (prop, value) => {
+                if (typeof prop === 'object') {
+                    Object.assign(props, prop);
+                    return $el;
+                }
+                if (value !== undefined) {
+                    props[prop] = value;
+                    return $el;
+                }
+                return props[prop] || cssVars['--slot-font-size'] || '';
+            },
+            find: () => ({
+                css: (prop, value) => {
+                    if (typeof prop === 'object') Object.assign(props, prop);
+                    else if (value !== undefined) props[prop] = value;
+                    return this;
+                }
+            }),
+            add: function () { return this; }
+        };
+        // jQuery-like: $('#slot-1') and chain .add(...).find(...) used via typographyTargets
+        const $ = (sel) => {
+            if (sel === '#slot-1') return $el;
+            return { length: 0 };
+        };
+        // typographyTargets does $el.add($el.find(...)) — provide add returning object with css
+        $el.add = function (other) {
+            const merged = Object.assign({}, $el, {
+                css: (prop, value) => {
+                    $el.css(prop, value);
+                    if (other && typeof other.css === 'function') other.css(prop, value);
+                    return merged;
+                },
+                find: $el.find
+            });
+            return merged;
+        };
+        $el.find = function () {
+            return {
+                css: (prop, value) => {
+                    if (typeof prop === 'object') Object.assign(props, prop);
+                    else if (value !== undefined) props[prop] = value;
+                    return this;
+                }
+            };
+        };
+
+        const s = loadModule({ $ });
+        const sess = { originalStyles: {} };
+        s.NtuBusArrivalsPlayer._applySlotStyles(1, { color: '#FFD700', fontSize: '170px' }, sess);
+
+        assert.equal(cssVars['--slot-fill-color'], '#FFD700');
+        assert.equal(cssVars['--slot-font-size'], '170px');
+        assert.equal(props.color, '#FFD700');
+        assert.equal(props.fontSize, '170px');
+        assert.ok(classList.has('fill-solid'));
+        assert.equal(classList.has('fill-gradient'), false);
+    });
 });
