@@ -11,6 +11,8 @@ var videoIdIncrease = new Array()
 var slotActiveVideoPlayer = {}
 /** Optional hold-frame layer per slot to hide black gaps. */
 var slotVideoHoldFrame = {}
+/** Per-slot hard fail for unsupported codecs (stops MEDIA_ERR_DECODE retry loops). */
+var slotVideoDecodeBlocked = {}
 
 function generateRandomNumber() {
     const minDigits = 7;
@@ -172,12 +174,69 @@ function _clearVideoHoldFrame(slotid, previewele) {
     slotVideoHoldFrame[slotid] = false
 }
 
+function _codecUtils() {
+    return (typeof MediaCodecUtils !== 'undefined' && MediaCodecUtils) ? MediaCodecUtils : null
+}
+
+function _showVideoCodecOverlay(previewele, message) {
+    var detail = message || 'Please provide H.264/MP4 (avc1, yuv420p 8-bit) or HLS.'
+    $(previewele).html(
+        '<div style="display:flex;align-items:center;justify-content:center;height:100%;background:#1a1a1a;color:#ff6b6b;font-size:14px;padding:20px;text-align:center;">' +
+        '<div><strong>Video Codec Error</strong><br/>' + detail + '</div></div>'
+    )
+}
+
+function _blockSlotVideoDecode(slotid, url, fourcc) {
+    slotVideoDecodeBlocked[slotid] = {
+        url: url || '',
+        fourcc: fourcc || '',
+        at: Date.now()
+    }
+}
+
+function _isSlotVideoDecodeBlocked(slotid, url) {
+    var blocked = slotVideoDecodeBlocked[slotid]
+    if (!blocked) return false
+    if (url && blocked.url && String(url) !== String(blocked.url)) return false
+    return true
+}
+
+function _clearSlotVideoDecodeBlock(slotid) {
+    delete slotVideoDecodeBlocked[slotid]
+}
+
+/**
+ * Read the MP4 moov/stsd tail (common for non-faststart files) and return video fourcc.
+ */
+function _sniffLocalMp4Fourcc(filePath) {
+    try {
+        var utils = _codecUtils()
+        if (!utils || typeof fs === 'undefined' || !fs.existsSync || !filePath) return null
+        if (String(filePath).indexOf('://') !== -1) return null
+        if (!fs.existsSync(filePath)) return null
+        var stat = fs.statSync(filePath)
+        var size = stat && stat.size ? stat.size : 0
+        if (!size) return null
+        var readSize = Math.min(size, 512 * 1024)
+        var start = Math.max(0, size - readSize)
+        var fd = fs.openSync(filePath, 'r')
+        var buf = Buffer.alloc(readSize)
+        fs.readSync(fd, buf, 0, readSize, start)
+        fs.closeSync(fd)
+        return utils.sniffMp4VideoFourcc(buf)
+    } catch (e) {
+        return null
+    }
+}
+
 /**
  * Centralized VideoJS error handler.
  * Captures the error safely, shows a friendly overlay and skips to next media.
+ * MEDIA_ERR_DECODE on a single-item playlist must NOT recreate the player (avoids infinite retry).
  */
 function _handleVideoJsError(player, previewele, slotid, reason) {
     var err = null
+    var currentSrc = ''
     try {
         if (player && typeof player.error === 'function') {
             err = player.error()
@@ -185,15 +244,27 @@ function _handleVideoJsError(player, previewele, slotid, reason) {
     } catch (e) {
         // ignore
     }
+    try {
+        if (player && typeof player.currentSrc === 'function') {
+            currentSrc = player.currentSrc() || ''
+        }
+    } catch (e2) {}
 
     log.warn('VIDEOJS ERROR : ', err && err.code, err && err.type, err && err.message, reason || '')
     console.log('VIDEOJS ERROR : ', err, reason || '')
 
-    // If this is a decode error (MEDIA_ERR_DECODE), inform user about possible codec issues
+    var playlistLen = (medialoop[slotid] && medialoop[slotid].length) || 0
+    var isDecodeOrUnsupported = err && (err.code === 3 || err.code === 4)
+    var sniffed = _sniffLocalMp4Fourcc(currentSrc)
+    var utils = _codecUtils()
+    var detail = utils ? utils.codecErrorMessage(sniffed) : 'This device/browser does not support the video codec used. Please provide H.264/MP4 or HLS.'
+
     if (err && err.code === 3) {
-        $(previewele).html('<div style="display:flex;align-items:center;justify-content:center;height:100%;background:#1a1a1a;color:#ff6b6b;font-size:14px;padding:20px;text-align:center;"><div><strong>Video Codec Error</strong><br/>This device/browser does not support the video codec used. Please provide H.264/MP4 or HLS.</div></div>')
+        _showVideoCodecOverlay(previewele, detail)
+        _blockSlotVideoDecode(slotid, currentSrc, sniffed)
     } else if (err && err.code === 4) {
-        $(previewele).html('<div style="display:flex;align-items:center;justify-content:center;height:100%;background:#1a1a1a;color:#ff6b6b;font-size:14px;padding:20px;text-align:center;"><div><strong>Video Source Error</strong><br/>File missing, still downloading, or format/MIME not supported. Use H.264 MP4.</div></div>')
+        $(previewele).html('<div style="display:flex;align-items:center;justify-content:center;height:100%;background:#1a1a1a;color:#ff6b6b;font-size:14px;padding:20px;text-align:center;"><div><strong>Video Source Error</strong><br/>File missing, still downloading, or format/MIME not supported. Use H.264 MP4 (avc1).</div></div>')
+        _blockSlotVideoDecode(slotid, currentSrc, sniffed)
     } else {
         $(previewele).html('<div style="display:flex;align-items:center;justify-content:center;height:100%;background:#1a1a1a;color:#ff6b6b;font-size:14px;padding:20px;text-align:center;"><div><strong>Video Error</strong><br/>An error occurred while playing this video.</div></div>')
     }
@@ -209,7 +280,12 @@ function _handleVideoJsError(player, previewele, slotid, reason) {
         // ignore
     }
 
-    // Give user a short moment to read message and then proceed to next
+    // Single-item playlists used to recreate forever on decode errors.
+    if (isDecodeOrUnsupported && playlistLen <= 1) {
+        return
+    }
+
+    // Multi-item: advance after a short pause; changeMedia skips blocked URLs.
     setTimeout(function () {
         changeMedia(slotid)
     }, 3000)
@@ -228,6 +304,7 @@ function _isAv1Supported() {
 function mediaFunc(slotitem, slotid, mediapath) {
     mediaCurIndex[slotid] = 1
     medialoop[slotid] = []
+    _clearSlotVideoDecodeBlock(slotid)
     var serverAdd = config.hostserver
     serverAdd = serverAdd.split('/')
     serverAdd = serverAdd[0] + '//' + serverAdd[2]
@@ -431,6 +508,9 @@ function changeMedia(slotid) {
     // Single-item VIDEO loops natively (no dispose). Other single items stay put.
     if (medialoop[slotid].length === 1) {
         if (next && next.mediaType === 'VIDEO') {
+            if (_isSlotVideoDecodeBlocked(slotid, next.contentUrl)) {
+                return
+            }
             var active = slotActiveVideoPlayer[slotid]
             if (active && !active.isDisposed()) {
                 try {
@@ -442,6 +522,24 @@ function changeMedia(slotid) {
             }
             appendMediaElement(next, '#slot-' + slotid, slotid)
         }
+        return
+    }
+    // Skip items that already failed decode in this layout cycle.
+    var attempts = 0
+    while (
+        next &&
+        next.mediaType === 'VIDEO' &&
+        _isSlotVideoDecodeBlocked(slotid, next.contentUrl) &&
+        attempts < medialoop[slotid].length
+    ) {
+        mediaCurIndex[slotid]++
+        if (mediaCurIndex[slotid] >= medialoop[slotid].length) {
+            mediaCurIndex[slotid] = 0
+        }
+        next = medialoop[slotid][mediaCurIndex[slotid]]
+        attempts++
+    }
+    if (!next || (next.mediaType === 'VIDEO' && _isSlotVideoDecodeBlocked(slotid, next.contentUrl))) {
         return
     }
     appendMediaElement(next, '#slot-' + slotid, slotid)
@@ -458,6 +556,16 @@ async function _appendSeamlessVideo(asset, previewele, slotid, videojsid, durati
     $slot.css({ position: 'relative', overflow: 'hidden', backgroundColor: '#000' })
 
     var playUrl = asset.contentUrl
+    if (_isSlotVideoDecodeBlocked(slotid, playUrl)) {
+        var blocked = slotVideoDecodeBlocked[slotid] || {}
+        var utilsBlocked = _codecUtils()
+        _showVideoCodecOverlay(
+            previewele,
+            utilsBlocked ? utilsBlocked.codecErrorMessage(blocked.fourcc) : null
+        )
+        return
+    }
+
     // Wait briefly if local file is still downloading (avoids MEDIA_ERR_SRC_NOT_SUPPORTED)
     try {
         if (playUrl && typeof playUrl === 'string' && playUrl.indexOf('://') === -1 && typeof fs !== 'undefined' && fs.existsSync) {
@@ -481,6 +589,22 @@ async function _appendSeamlessVideo(asset, previewele, slotid, videojsid, durati
             }
         }
     } catch (e) {}
+
+    // Preflight: local HEVC/H.265 (especially Main 10) often yields MEDIA_ERR_DECODE in Electron.
+    try {
+        var utils = _codecUtils()
+        var fourcc = _sniffLocalMp4Fourcc(playUrl)
+        if (utils && utils.isHevcFourcc(fourcc) && !utils.browserLikelySupportsHevc()) {
+            log.warn('VIDEO rejected unsupported HEVC fourcc=', fourcc, playUrl)
+            _blockSlotVideoDecode(slotid, playUrl, fourcc)
+            _showVideoCodecOverlay(previewele, utils.codecErrorMessage(fourcc))
+            var playlistLenReject = (medialoop[slotid] && medialoop[slotid].length) || 0
+            if (playlistLenReject > 1) {
+                setTimeout(function () { changeMedia(slotid) }, 3000)
+            }
+            return
+        }
+    } catch (ePre) {}
 
     var playlistLen = (medialoop[slotid] && medialoop[slotid].length) || 0
     var useNativeLoop = playlistLen === 1
