@@ -184,6 +184,10 @@ function tickerFunc(slotitem, index) {
         } catch (error) {
             console.error('[tickerFunc] Error applying marquee:', error.message);
         }
+
+        if (typeof applySlotTypography === 'function') {
+            applySlotTypography(slotitem, slotIndex)
+        }
         
         console.log('[tickerFunc] Item displayed, will change after', currentItem.duration, 'ms');
         
@@ -353,6 +357,10 @@ function scrollerFunc(slotitem, index) {
         } catch (error) {
             console.error('[scrollerFunc] Error applying marquee:', error.message);
         }
+
+        if (typeof applySlotTypography === 'function') {
+            applySlotTypography(slotitem, slotIndex)
+        }
         
         console.log('[scrollerFunc] Item displayed, will change after', currentItem.duration, 'ms');
         
@@ -510,6 +518,10 @@ function faderFunc(slotitem, index) {
         $('#slot-' + slotIndex).html(faderParent);
         var renderEl = '<div id="fader-' + slotIndex + '" class="fader-slot">' + item.text + '</div>';
         $('#fader-parent-' + slotIndex).html(renderEl);
+
+        if (typeof applySlotTypography === 'function') {
+            applySlotTypography(slotitem, slotIndex)
+        }
         
         // Fade in the new content
         $('#fader-parent-' + slotIndex).fadeIn(faderSpeed[slotIndex], function() {

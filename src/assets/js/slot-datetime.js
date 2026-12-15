@@ -31,6 +31,9 @@ function dateFunc(slotitem, index) {
     }
     var renderEl = '<div id="date-' + index + '" class="date-slot">' + srcformat + '</div>'
     $('#slot-' + index).html(renderEl)
+    if (typeof applySlotTypography === 'function') {
+        applySlotTypography(slotitem, index)
+    }
     setTimeout(function () {
         dateFunc(slotitem, index)
     }, 1000)
@@ -52,6 +55,9 @@ function timeFunc(slotitem, index) {
     var renderEl = '<div id="time-' + index + '" class="time-slot">' + srcformat + '</div>'
     $('#slot-' + index).html('')
     $('#slot-' + index).html(renderEl)
+    if (typeof applySlotTypography === 'function') {
+        applySlotTypography(slotitem, index)
+    }
     setTimeout(function () {
         timeFunc(slotitem, index)
     }, 1000)
@@ -75,6 +81,9 @@ function datetimeFunc(slotitem, index) {
     var formattedOutput = datetime.format(now, srcformat)
     var renderEl = '<div id="datetime-' + index + '" class="datetime-slot">' + formattedOutput + '</div>'
     $('#slot-' + index).html(renderEl)
+    if (typeof applySlotTypography === 'function') {
+        applySlotTypography(slotitem, index)
+    }
     setTimeout(function () {
         datetimeFunc(slotitem, index)
     }, 1000)

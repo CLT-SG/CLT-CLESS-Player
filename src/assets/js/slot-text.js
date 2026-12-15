@@ -7,6 +7,10 @@
 
   //custom text slot when available
   function textCustomFunc(slot, index) {
+      // Advanced typography JSON (gradients/glow/etc.) takes precedence when present.
+      if (typeof applySlotTypography === 'function' && applySlotTypography(slot, index)) {
+          return
+      }
 
       if (slot['attributes']['font']) {
 
@@ -96,6 +100,10 @@
               }
               var renderEl = '<div id="text-' + slotid + '" class="text-slot"><span class="text-slot-inner">' + src.text + '</span></div>'
               $('#slot-' + slotid).html(renderEl)
+              // Re-apply typography so .text-slot-inner gets gradient/clip styles.
+              if (typeof reapplySlotTypography === 'function') {
+                  reapplySlotTypography(slotid)
+              }
               // image: go to the next media after 5 seconds
               textTimeout[slotid] = setTimeout(changeText, src.duration)
           })
