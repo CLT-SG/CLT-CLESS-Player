@@ -238,6 +238,18 @@ function applySlotTypography(slot, index) {
     if (!config) {
         return false
     }
+    // Prefer classic Region Settings font size from XML over preset sizes.
+    var classicSize = slot.attributes.fontsize
+    if (classicSize != null && classicSize !== '') {
+        var parsedSize = parseInt(classicSize, 10)
+        if (isFinite(parsedSize) && parsedSize > 0) {
+            config = JSON.parse(JSON.stringify(config))
+            if (!config.typography) {
+                config.typography = {}
+            }
+            config.typography.fontSize = parsedSize
+        }
+    }
     _typographySlotRefs[index] = slot
 
     var el = null
@@ -325,6 +337,10 @@ function applySlotTypography(slot, index) {
     var bg = config.background || {}
     if (_typoAsBool(bg.enabled, false)) {
         el.style.background = _typoRgba(bg.color || '#000033', _typoClamp(bg.opacity, 0, 1, 1))
+    } else {
+        // Keep typography slots transparent over layout media by default.
+        el.style.background = 'none'
+        el.style.backgroundColor = 'transparent'
     }
 
     var inner = el.querySelector('.text-slot-inner')
